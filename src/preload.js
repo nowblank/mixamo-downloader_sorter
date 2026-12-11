@@ -1,16 +1,26 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
-  selectFolder: () => ipcRenderer.invoke('select-folder'),
+  appInfo: () => ipcRenderer.invoke('app-info'),
+  selectFolder: (current) => ipcRenderer.invoke('select-folder', current),
   startDownload: (opts) => ipcRenderer.invoke('start-download', opts),
+  downloadGifs: (opts) => ipcRenderer.invoke('download-gifs', opts),
+  sortFolder: (opts) => ipcRenderer.invoke('sort-folder', opts),
+  refreshList: () => ipcRenderer.invoke('refresh-list'),
   stopDownload: () => ipcRenderer.invoke('stop-download'),
   openFolder: (path) => ipcRenderer.invoke('open-folder', path),
-  downloadGifs: (opts) => ipcRenderer.invoke('download-gifs', opts),
+  openLog: () => ipcRenderer.invoke('open-log'),
+  openExternal: (url) => ipcRenderer.invoke('open-external', url),
   getCharacterId: () => ipcRenderer.invoke('get-character-id'),
+  // Interface size: scales the whole control window (text, buttons, layout)
+  setUiScale: (factor) => webFrame.setZoomFactor(factor),
   onProgress: (callback) => {
     ipcRenderer.on('download-progress', (_event, data) => callback(data));
   },
   onCharacterDetected: (callback) => {
     ipcRenderer.on('character-detected', (_event, id) => callback(id));
-  }
+  },
+  onZoomKey: (callback) => {
+    ipcRenderer.on('zoom-key', (_event, data) => callback(data));
+  },
 });

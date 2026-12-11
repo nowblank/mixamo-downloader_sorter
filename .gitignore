@@ -15,3 +15,6 @@ sort-preview.csv
 sort-errors.txt
 undo-sort-errors.txt
 animation-library-*.backup-*.json
+
+# Build output
+dist/

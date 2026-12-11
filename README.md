@@ -1,45 +1,75 @@
-# Mixamo Downloader
+# Mixamo Downloader Sorter
 
-An Electron desktop app for batch-downloading all your Mixamo animations (FBX) and animated GIF previews, with a built-in Mixamo browser for easy login.
+A Windows desktop app that downloads all your Mixamo animations (FBX and animated GIF previews) straight into category folders, like `Weapons/Rifle/Reload` or `Locomotion/Run`. Everything is done in the window: no command line and no batch files.
 
-![Mixamo Downloader](https://img.shields.io/badge/Electron-Desktop-blue) ![Node.js](https://img.shields.io/badge/Node.js-20%2B-green) ![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey) ![Release](https://img.shields.io/badge/Release-v1.1.0-blue) ![License](https://img.shields.io/badge/License-MIT-yellow)
+![Electron](https://img.shields.io/badge/Electron-Desktop-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey) ![Release](https://img.shields.io/badge/Release-v2.0.0-blue) ![License](https://img.shields.io/badge/License-MIT-yellow)
 
-![Mixamo Downloader screenshot](docs/screenshot.png)
+![Mixamo Downloader Sorter screenshot](docs/screenshot.png)
 
-> **About this fork:** this is a copy of [UnderFusion/mixamo-downloader](https://github.com/UnderFusion/mixamo-downloader) v1.1.0 with a few extra fixes and a sorting tool. All credit for the app goes to UnderFusion. See [Changes in this fork](#changes-in-this-fork).
-
-
-> Log in with the embedded browser on the left, pick your rig and output folder on the right, then download every animation in one click.
+> **Credit:** this app is built on [Mixamo Downloader](https://github.com/UnderFusion/mixamo-downloader) by **UnderFusion** (MIT license). The login panel, the Mixamo export and download flow, rig folders, packs and the animation library all come from that project. All credit for the original app goes to UnderFusion.
 
 ---
 
-## Features
+## What's new in 2.0
 
-- **Embedded Mixamo browser** — log in directly inside the app, token is captured automatically
-- **Batch FBX download** — downloads all animations for your character in FBX 7.0 / 30 FPS format
-- **Rig variants** — pick the skeleton your character uses (Standard 65-bone, 3-chain / 2-chain fingers, or no-fingers 25-bone). Each rig is downloaded into its own `rig_{N}/` folder with its own library file, so you can keep multiple bone variants of the same animation side by side
-- **Animated GIF previews** — downloads the preview GIF for every animation (including per-animation previews for pack motions)
-- **Pack support** — pack animations are organized into `_Packs/{Pack Name}/` subfolders automatically
-- **Auto-reorganize & migration** — existing flat downloads are moved into the correct folders on startup; pre-rig downloads are migrated into `rig_25/` automatically
-- **Live animation library** — builds and updates a per-rig `animation-library-{N}.json` during download with full metadata
-- **Duplicate detection** — pack animations that are identical to standalone ones are cross-referenced in the library
-- **README generation** — generates `LIBRARY_README.md` in your output folder describing the entire structure
+- **GUI only.** Download, fix GIF previews, sort a folder and undo sorting are all buttons in the app. The `.bat` files and command-line scripts are gone.
+- **Category folders while downloading.** New animations are saved straight into their category folder, and their GIF previews into the same folder under `_GIF`. Packs stay in `_Packs`. Turn off **Save into category folders** to keep everything in one `Animations` folder.
+- **Interface scaling.** Pick an **Interface size** from 75% to 200% (or press Ctrl + / Ctrl − / Ctrl 0, or Ctrl and the mouse wheel). The Mixamo panel has its own zoom (− / + above it, or Ctrl Shift + / −). Drag the line between the two panels to resize them. Below a certain width the panels stack. Sizes, zoom and window position are remembered.
+- **Faster.** About twice as fast in a test against a simulated Mixamo with real-world delays:
+  - Animations already on disk are found first, with no network calls. A full 3,188-animation folder is checked in a few seconds.
+  - The next animations' details are fetched while the current one exports.
+  - FBX and GIF files download in the background while the next export runs. Exports still go one at a time, which Mixamo needs.
+  - Shorter wait between exports and quicker status checks, with an automatic slow-down when Mixamo says "too many requests" (HTTP 429).
+- **Lighter.** The library file is saved every few seconds instead of after every file, files are written in the background, and the activity log keeps only the latest lines. Only one copy of the app runs at a time.
+- **Safer files.** Downloads are written to a temporary file and renamed when complete, so a stopped download never leaves a broken `.fbx`.
+- **Keeps your setup.** Your Mixamo login and chosen folder carry over from Mixamo Downloader 1.x. A folder sorted with the old sort script is recognised as it is.
+
+Fixes carried over from this fork's 1.x version:
+
+- **No more overwritten files.** Mixamo gives some different animations the same description (for example "Rifle Turn" and "Rifle Crouch Turn" are both "135 Degree Left Turn"). Shared descriptions get the short Mixamo name added, like `135 Degree Left Turn (Rifle Crouch Turn).fbx`, plus a number if they still clash.
+- **Special characters.** Names with characters such as `…`, curly quotes, long dashes or accents are simplified, both for the file name and for the name sent to Mixamo.
+- **Names with commas** (like "Legs Crossed, Reclining") are no longer treated as packs.
+- **Complete animation list.** Repeats in Mixamo's paged list are removed, and animations already in your library are added back, so a run never misses any.
 
 ---
 
-## Changes in this fork
+## Install and run
 
-**Download fixes**
+**Windows app:** build it once with the steps below (`npm run dist`), then double-click `Mixamo-Downloader-Sorter-2.0.0-portable.exe`. Nothing is installed. Windows may warn that the app is from an unknown publisher because it isn't code-signed: click **More info**, then **Run anyway**.
 
-- **No more overwritten files.** Mixamo gives some different animations the same description (for example "Rifle Turn" and "Rifle Crouch Turn" are both "135 Degree Left Turn"), so later downloads replaced earlier ones. Shared descriptions now get the short Mixamo name added, like `135 Degree Left Turn (Rifle Crouch Turn).fbx`, plus a number if they still clash. Animations with a unique description keep their usual name.
-- **Special characters.** Names with characters such as `…`, curly quotes, long dashes or accents are simplified to plain ones, both for the file name and for the name sent to Mixamo. Mixamo's export failed on `…`.
-- **Names with commas.** Single animations whose names contain a comma (like "Legs Crossed, Reclining") are no longer treated as packs.
-- **Complete animation list.** Mixamo's paged list repeats some animations and skips others on each fetch. Repeats are removed, and animations already in your library are added back, so a run never misses any.
-- **Works with sorted folders.** If you sorted your animations (below), the app finds them in their category folders and doesn't download them again. New downloads land in `rig_XX/Animations/`; run the sorter again to file them.
+**From source** (needs [Node.js](https://nodejs.org/) 20 or newer):
 
-**Sort into category folders**
+```bash
+git clone https://github.com/nowblank/mixamo-downloader_sorter.git
+cd mixamo-downloader_sorter
+npm install
+npm start
+```
 
-`sort-animations.bat` sorts your standalone animations into folders, weapon first, so everything for one weapon stays together:
+To build the Windows app yourself: `npm run dist`. The portable `.exe` and a `.zip` appear in `dist/`.
+
+You need a free [Mixamo](https://www.mixamo.com/) account.
+
+---
+
+## How to use
+
+1. **Log in** to Mixamo in the left panel. The dot at the top turns green.
+2. **Pick your character:** click any animation in the Mixamo panel. The app reads the **Character ID** from it. Left empty, your account's main character is used.
+3. **Rig type:** pick the one that matches that character, like *Standard Skeleton (65)*. Each rig gets its own `rig_{N}` folder.
+4. **Animations folder:** click **Choose** and pick the folder that holds (or should hold) `rig_65` and `_GIF`. Animations already there are skipped.
+5. Click **Download all animations**. Progress, time left and counts show under the button. **Stop** keeps everything already downloaded; the next run carries on.
+6. **Fix GIF previews** downloads missing previews and re-downloads pack previews, without touching FBX files.
+7. **Refresh list** makes the next download fetch Mixamo's list again (it is kept for 24 hours otherwise).
+
+**Folder tools** (open the section in the app):
+
+- **Sort this folder into categories** moves standalone animations and their GIFs in a folder made with the old app, or with category folders turned off, into category folders. Packs are never moved. A backup of the library file is saved first, and running it again only moves what isn't sorted yet.
+- **Undo sorting** moves them all back into one `Animations` folder.
+
+The **About** button shows the credits and keyboard shortcuts. **Open full log** opens `download.log`.
+
+### Categories
 
 ```
 rig_65/Animations/
@@ -53,128 +83,38 @@ rig_65/Animations/
 └── Fitness/, Magic/, Creatures and Zombies/, Vehicles/, Swimming/, Other/
 ```
 
-- Double-click `sort-animations.bat`, then drag your download folder (the one with `rig_65` and `_GIF`) into the window and press Enter.
-- Preview GIFs in `_GIF/` get the same folders. Packs in `_Packs/` stay as they are.
-- The library file is updated with the new paths and a `category` for each animation. A backup of it is saved first.
-- `undo-sort-animations.bat` puts everything back. Running the sorter again only moves animations that aren't sorted yet.
-- To see the plan without moving anything: `node scripts/sort-animations.mjs "<your folder>" --preview` writes `sort-preview.csv`.
-
-Every standalone Mixamo animation (2,446 of them) has a category listed in `scripts/sort-categories.json`. Animations missing from that list are sorted by the keyword rules in `scripts/sort-rules.mjs`. Some will land in an odd place; you can edit either file, or drag them to another folder and run the sorter again (it uses the library's paths).
-
----
-
-## Output Structure
-
-```
-[your chosen folder]/
-│
-├── animation-library-65.json   ← machine-readable index for the 65-bone rig
-├── animation-library-25.json   ← one library file per rig you download
-├── LIBRARY_README.md           ← auto-generated documentation
-│
-├── rig_65/                     ← FBX files for the 65-bone (full finger) rig
-│   ├── Animations/             ← standalone FBX files
-│   │   ├── Running.fbx
-│   │   ├── Idle.fbx
-│   │   └── ...
-│   └── _Packs/                 ← pack animations organized by pack name
-│       ├── Male Locomotion Pack/
-│       │   ├── running.fbx
-│       │   └── ...
-│       └── [other packs]/
-│
-├── rig_25/                     ← FBX files for the 25-bone (no-finger) rig
-│   ├── Animations/
-│   └── _Packs/
-│
-└── _GIF/                       ← animated GIF previews (shared across all rigs)
-    ├── Running.gif
-    ├── Idle.gif
-    ├── ...
-    └── _Packs/
-        └── [Pack Name]/*.gif
-```
-
-> **Why rig folders?** Mixamo exports animations using the skeleton of the character you have loaded. A character without finger bones produces 25-bone animations; the standard rig produces 65-bone animations with full fingers. The two are **not interchangeable**, so the app keeps each bone count in its own `rig_{N}/` folder and never mixes them. GIF previews are identical regardless of rig, so they are stored once in a shared `_GIF/` folder.
-
----
-
-## Requirements
-
-- [Node.js](https://nodejs.org/) 20+
-- A [Mixamo](https://www.mixamo.com/) account (free)
-
----
-
-## Installation
-
-```bash
-git clone https://github.com/underfusion/mixamo-downloader.git
-cd mixamo-downloader
-npm install
-```
-
-Or on Windows, double-click `install.bat`.
-
----
-
-## Usage
-
-```bash
-npm start
-```
-
-Or double-click `start.bat`.
-
-1. **Log in** — the app opens Mixamo in the left panel. Log in with your Adobe account. The status dot turns green when the token is detected.
-2. **Pick your character** — in the Mixamo panel, click any animation so it plays on your character. The app reads the **Character ID** from Mixamo's own requests and fills it in automatically. If the field stays empty, the app falls back to your account's primary character. You can also paste an ID manually.
-3. **Select your rig** — pick the **Rig type** that matches the character loaded in Mixamo (e.g. *Standard Skeleton (65)* for a full rig with fingers, *No Fingers (25)* for a simplified one). Animations are saved into the matching `rig_{N}/` folder. Choose **Custom…** to enter any bone count manually.
-4. **Select output folder** — click `...` next to the output field to choose where to save animations.
-5. **Download** — click **Download all animations**. The app will fetch the animation list and download every FBX + GIF.
-6. **Fix GIFs** — if you already have FBX files, click **Download / Fix GIFs** to (re-)download all GIF previews without touching the FBX files.
-
-> **Tip:** To collect the same animations for multiple rigs, load a different character in Mixamo, change the **Rig type** dropdown to match, and run the download again. The app downloads into a separate `rig_{N}/` folder each time — nothing is overwritten.
+Every standalone Mixamo animation known today (2,446 of them) has a category in `src/data/sort-categories.json`. New ones are placed by the keyword rules in `src/categories.js`. If you move an animation to another folder by hand, the app finds it there next time (it goes by the library's paths) and won't download it again.
 
 ### Troubleshooting
 
-**`Export failed: 404` on every animation.** The Character ID does not belong to your Mixamo account. Mixamo only exports onto characters in your own account. Click any animation in the Mixamo panel so the ID is re-detected, or clear the field, then start again. After 3 such failures the app stops and tells you this, instead of failing on all ~2500 items.
+**`Export failed: 404` on every animation.** The Character ID does not belong to your Mixamo account. Click any animation in the Mixamo panel so the ID is detected again, or clear the field. After 3 such failures the app stops and says so.
 
-**`Mixamo rejected the login token (401/403)`.** Your Adobe session expired. Reload the Mixamo panel, log in again and restart. Files you already downloaded are skipped.
+**`Mixamo rejected the login token (401/403)`.** Your Adobe session expired. Reload the Mixamo panel, log in again and start again. Files you already have are skipped.
 
-**The download stopped after many errors in a row.** If 25 items fail in a row, the app stops (Mixamo is usually down or rate-limiting). Check `download.log` next to the app and run again later. Finished files are kept.
-
-### Refresh animation list
-
-Mixamo's animation list is cached locally for 24 hours. Click **Refresh animation list** to force a fresh fetch on the next download.
+**The download stopped after many errors in a row.** If 25 items fail in a row, the app stops (Mixamo is usually down or limiting requests). Check the log and run again later. Finished files are kept.
 
 ---
 
-## CLI Tools
+## Output structure
 
-These scripts can be run independently from the command line:
-
-### Generate / rebuild the animation library
-
-```bash
-node scripts/generate-library.mjs [output_dir]
-# With API enrichment (fps, loop info):
-set MIXAMO_TOKEN=<your_bearer_token> && set MIXAMO_CHARACTER=<your_character_id> && node scripts/generate-library.mjs [output_dir]
+```
+[your folder]/
+├── animation-library-65.json   ← index of everything downloaded for the 65-bone rig
+├── LIBRARY_README.md           ← generated description of the folder
+├── rig_65/
+│   ├── Animations/             ← standalone FBX files, in category folders
+│   │   ├── Weapons/Rifle/Reload/Rifle Reload.fbx
+│   │   └── ...
+│   └── _Packs/                 ← pack animations, one folder per pack
+│       └── [Pack Name]/*.fbx
+├── rig_25/                     ← another rig, if you download one
+└── _GIF/                       ← animated previews, shared by all rigs
+    ├── Weapons/Rifle/Reload/Rifle Reload.gif
+    ├── ...
+    └── _Packs/[Pack Name]/*.gif
 ```
 
-### Download GIFs only
-
-```bash
-node scripts/download-gifs.mjs [output_dir]
-# With pack GIFs (requires token):
-set MIXAMO_TOKEN=<your_bearer_token> && set MIXAMO_CHARACTER=<your_character_id> && node scripts/download-gifs.mjs [output_dir]
-```
-
-### Reorganize flat folder into packs
-
-```bash
-node scripts/reorganize.mjs            # dry-run — analysis only
-node scripts/reorganize.mjs --move     # actually moves files
-```
+> **Why rig folders?** Mixamo exports animations on the skeleton of the character you have loaded. A character without finger bones gives 25-bone animations; the standard rig gives 65 bones with fingers. They are not interchangeable, so each bone count gets its own `rig_{N}` folder. GIF previews are the same for every rig, so they are stored once in `_GIF`.
 
 ---
 
@@ -189,6 +129,7 @@ One library file is generated per rig (`animation-library-65.json`, `animation-l
 | `rig_bones` | Bone count of this rig (e.g. `65`, `25`) |
 | `character_id` | Mixamo character UUID used for the download |
 | `pack` | Pack name, or `null` for standalone |
+| `category` | *(standalone only)* category folder, like `Weapons/Rifle/Reload` |
 | `fbx_file` | Relative path to the FBX file (includes the `rig_{N}/` prefix) |
 | `gif_file` | Relative path to the GIF preview (shared `_GIF/` folder) |
 | `fbx_downloaded` | `true` if the file exists on disk |
@@ -211,9 +152,9 @@ const unique = lib.animations.filter(a => !a.pack || !a.standalone_duplicate);
 
 ## Notes
 
-- The app caches the animation list in `animations-cache.json` (next to the app, not in your output folder)
-- Download speed is intentionally throttled to avoid hitting Mixamo's rate limits
-- The `animations-cache.json`, `download.log`, and your output folder are excluded from git
+- The animation list cache, `download.log` and the window settings are kept in the app's data folder (`%APPDATA%\mixamo-downloader`), not in your animations folder.
+- Exports go one at a time, because Mixamo only runs one export per character. The app slows down by itself if Mixamo asks it to.
+- `test/` has a simulated Mixamo used to check speed and behaviour without touching the real site (`npm test`).
 
 ---
 
@@ -229,12 +170,6 @@ author accepts no liability for account actions or misuse.
 
 ---
 
-## Contributing
-
-Issues and pull requests are welcome. If you find a bug or want a feature (a new rig preset, macOS/Linux packaging, etc.), open an issue.
-
----
-
 ## License
 
-[MIT](LICENSE) © underfusion
+[MIT](LICENSE). Original app © UnderFusion. Changes in this fork are released under the same license.
