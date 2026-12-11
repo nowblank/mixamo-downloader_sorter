@@ -11,3 +11,7 @@ LIBRARY_README.md
 download.log
 pack-debug.json
 *.log
+sort-preview.csv
+sort-errors.txt
+undo-sort-errors.txt
+animation-library-*.backup-*.json

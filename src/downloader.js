@@ -29,12 +29,79 @@ function makeHeaders(bearer) {
   };
 }
 
+// Swap special characters for plain ones: Mixamo's export job fails on names like
+// "Here'S The Windup…And The Pitch…BOOM", and plain names are safer for Windows/Unreal.
+function simplifyName(name) {
+  return String(name ?? '')
+    .replace(/[\u2026]/g, ' ')                   // … ellipsis -> space
+    .replace(/[\u2018\u2019\u201B\u2032]/g, "'")   // curly single quotes -> '
+    .replace(/[\u201C\u201D\u201F\u2033]/g, '"')   // curly double quotes -> "
+    .replace(/[\u2010-\u2015]/g, '-')            // dashes -> -
+    .normalize('NFKD').replace(/[^\x20-\x7E]/g, '') // drop accents / anything else non-ASCII
+    .replace(/\s+/g, ' ').trim();
+}
+
 function sanitize(name) {
-  return String(name ?? 'unnamed')
+  return simplifyName(name ?? 'unnamed')
     .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_')
     .replace(/\s+/g, ' ')
     .trim()
     || 'unnamed'; // keep output identical to v1.0 so resume still matches existing files
+}
+
+// Unique file names for standalone animations. Mixamo reuses descriptions
+// (e.g. "Rifle Turn" and "Rifle Crouch Turn" are both "135 Degree Left Turn"),
+// which made later downloads overwrite earlier ones. Unique descriptions keep
+// their plain name; shared ones get "(short name)" and, if still shared, a number.
+function buildStandaloneNames(allAnims) {
+  const seen = new Set();
+  const regular = allAnims.filter(a => {
+    if (!a || !a.id || seen.has(a.id)) return false;
+    seen.add(a.id);
+    return a.type !== 'MotionPack';
+  });
+  const byDesc = {};
+  for (const a of regular) (byDesc[sanitize(a.description || a.name).toLowerCase()] ||= []).push(a);
+  const names = {};
+  for (const group of Object.values(byDesc)) {
+    if (group.length === 1) { names[group[0].id] = sanitize(group[0].description || group[0].name); continue; }
+    group.sort((x, y) => String(x.id).localeCompare(String(y.id)));  // stable order across runs
+    const used = {};
+    for (const a of group) {
+      const base = sanitize(`${a.description || a.name} (${a.name})`);
+      const key  = base.toLowerCase();
+      used[key] = (used[key] || 0) + 1;
+      names[a.id] = used[key] === 1 ? base : `${base} ${used[key]}`;
+    }
+  }
+  return names;
+}
+
+// Mixamo's paged list is unstable: some animations repeat and others are skipped
+// on each fetch. Drop repeats and add back standalone animations the library
+// already knows, so every run sees the full set.
+function mergeKnownAnims(allAnims, libraryEntries) {
+  const out = [], seen = new Set();
+  for (const a of allAnims) { if (a && a.id && !seen.has(a.id)) { seen.add(a.id); out.push(a); } }
+  let added = 0;
+  for (const e of Object.values(libraryEntries || {})) {
+    if (!e || !e.id || e.pack || seen.has(e.id) || e.type === 'MotionPack') continue;
+    seen.add(e.id); added++;
+    out.push({ id: e.id, motion_id: e.motion_id, type: e.type || 'Motion', name: e.name,
+      description: e.description, character_type: e.character_type,
+      thumbnail: e.thumbnail, thumbnail_animated: e.thumbnail_animated });
+  }
+  return { anims: out, added, removed: allAnims.length - (out.length - added) };
+}
+
+// If scripts/sort-animations.mjs has moved a standalone animation into a category
+// folder, the library points there. Use that file so sorted animations are not
+// downloaded again into the flat Animations folder.
+function findSortedFile(outputDir, entry, rigFolder, fileName) {
+  const f = entry?.fbx_file?.replace(/\\/g, '/');
+  if (!f || entry.pack || !f.startsWith(`${rigFolder}/Animations/`)) return null;
+  if (path.posix.basename(f) !== fileName) return null;
+  return fs.existsSync(path.join(outputDir, ...f.split('/'))) ? f : null;
 }
 
 // Forward-slash relative path (portable across systems)
@@ -160,7 +227,7 @@ async function exportAnim(bearer, characterId, gmsHashArray, productName) {
     character_id: characterId,
     gms_hash: gmsHashArray,
     preferences: { format: 'fbx7', skin: 'false', fps: '30', reducekf: '0' },
-    product_name: productName,
+    product_name: simplifyName(productName),
     type: 'Motion'
   };
   return apiJson(url, {
@@ -883,6 +950,11 @@ async function downloadAll({ bearer, characterId, outputDir, gifDir, abortSignal
 
   // Load existing library (incremental updates)
   const libraryEntries = loadLibrary(libraryFile);
+
+  const merged = mergeKnownAnims(allAnims, libraryEntries);
+  allAnims = merged.anims;
+  onProgress?.({ type: 'log', message: `Animation list: ${allAnims.length} unique (removed ${merged.removed} repeats, added ${merged.added} from library).` });
+  const standaloneNames = buildStandaloneNames(allAnims);
   let libDirtyCount = 0;
 
   const stats = { downloaded: 0, skipped: 0, exists: 0, failed: 0 };
@@ -899,7 +971,8 @@ async function downloadAll({ bearer, characterId, outputDir, gifDir, abortSignal
 
       const anim   = allAnims[i];
       const name   = anim.description || anim.name || anim.id;
-      const isPack = anim.type === 'MotionPack' || name.includes(',');
+      // Only real packs: some single poses have commas in their names (e.g. "Legs Crossed, Reclining")
+      const isPack = anim.type === 'MotionPack';
 
       try {
         if (isPack) {
@@ -918,10 +991,18 @@ async function downloadAll({ bearer, characterId, outputDir, gifDir, abortSignal
         }
 
         // ── Regular animation ─────────────────────────────────────────
-        const filename = sanitize(name) + '.fbx';
-        const gifName  = sanitize(name) + '.gif';
-        const fbxPath  = path.join(animDir,        filename);
-        const gifPath  = path.join(resolvedGifDir, gifName);
+        const baseName = standaloneNames[anim.id] || sanitize(name);
+        const filename = baseName + '.fbx';
+        const gifName  = baseName + '.gif';
+        // Keep animations that were sorted into category folders where they are
+        const sortedFbx = findSortedFile(outputDir, libraryEntries[anim.id], `rig_${rigBones}`, filename);
+        const sortedGif = sortedFbx && libraryEntries[anim.id]?.gif_file
+          && path.posix.basename(libraryEntries[anim.id].gif_file.replace(/\\/g, '/')) === gifName
+          ? libraryEntries[anim.id].gif_file.replace(/\\/g, '/') : null;
+        const fbxRel   = sortedFbx || rel(`rig_${rigBones}`, 'Animations', filename);
+        const gifRel   = sortedGif || rel('_GIF', gifName);
+        const fbxPath  = sortedFbx ? path.join(outputDir, ...sortedFbx.split('/')) : path.join(animDir, filename);
+        const gifPath  = sortedGif ? path.join(outputDir, ...sortedGif.split('/')) : path.join(resolvedGifDir, gifName);
         const thumbGif = anim.thumbnail_animated || null;
 
         if (fs.existsSync(fbxPath)) {
@@ -935,7 +1016,7 @@ async function downloadAll({ bearer, characterId, outputDir, gifDir, abortSignal
             id: anim.id, motion_id: anim.motion_id, source: 'mixamo', type: anim.type,
             name: anim.name, description: name, character_type: anim.character_type,
             pack: null, pack_description: null,
-            fbx_file: rel(`rig_${rigBones}`, 'Animations', filename), gif_file: rel('_GIF', gifName),
+            fbx_file: fbxRel, gif_file: gifRel,
             fbx_downloaded: true, gif_downloaded: fs.existsSync(gifPath),
             thumbnail: anim.thumbnail, thumbnail_animated: thumbGif,
             // Retroactively tag only if not already set (file existed before this feature)
@@ -963,7 +1044,7 @@ async function downloadAll({ bearer, characterId, outputDir, gifDir, abortSignal
           id: anim.id, motion_id: anim.motion_id, source: 'mixamo', type: anim.type,
           name: anim.name, description: name, character_type: anim.character_type,
           pack: null, pack_description: null,
-          fbx_file: rel(`rig_${rigBones}`, 'Animations', filename), gif_file: rel('_GIF', gifName),
+          fbx_file: fbxRel, gif_file: gifRel,
           fbx_downloaded: true, gif_downloaded: gifOk,
           thumbnail: anim.thumbnail, thumbnail_animated: thumbGif,
           rig_bones: rigBones, character_id: characterId,
@@ -1065,12 +1146,17 @@ async function downloadAllGifs({ bearer, characterId, outputDir, abortSignal, on
   }
 
   // ── Regular animations ─────────────────────────────────────────
+  const standaloneNames = buildStandaloneNames(mergeKnownAnims(allAnims, libraryEntries).anims);
   for (const anim of regularAnims) {
     if (abortSignal?.aborted) break;
-    const baseName = sanitize(anim.description || anim.name);
+    const baseName = standaloneNames[anim.id] || sanitize(anim.description || anim.name);
     const gifPath  = path.join(gifDir, baseName + '.gif');
 
     if (fs.existsSync(gifPath)) { progress(baseName, false); continue; }
+    // Already sorted into a category folder by scripts/sort-animations.mjs
+    const knownGif = libraryEntries[anim.id]?.gif_file?.replace(/\\/g, '/');
+    if (knownGif && path.posix.basename(knownGif) === baseName + '.gif'
+        && fs.existsSync(path.join(outputDir, ...knownGif.split('/')))) { progress(baseName, false); continue; }
 
     const ok = anim.thumbnail_animated ? await downloadGif(anim.thumbnail_animated, gifPath) : false;
     if (!ok) failed++;

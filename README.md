@@ -6,6 +6,9 @@ An Electron desktop app for batch-downloading all your Mixamo animations (FBX) a
 
 ![Mixamo Downloader screenshot](docs/screenshot.png)
 
+> **About this fork:** this is a copy of [UnderFusion/mixamo-downloader](https://github.com/UnderFusion/mixamo-downloader) v1.1.0 with a few extra fixes and a sorting tool. All credit for the app goes to UnderFusion. See [Changes in this fork](#changes-in-this-fork).
+
+
 > Log in with the embedded browser on the left, pick your rig and output folder on the right, then download every animation in one click.
 
 ---
@@ -21,6 +24,42 @@ An Electron desktop app for batch-downloading all your Mixamo animations (FBX) a
 - **Live animation library** — builds and updates a per-rig `animation-library-{N}.json` during download with full metadata
 - **Duplicate detection** — pack animations that are identical to standalone ones are cross-referenced in the library
 - **README generation** — generates `LIBRARY_README.md` in your output folder describing the entire structure
+
+---
+
+## Changes in this fork
+
+**Download fixes**
+
+- **No more overwritten files.** Mixamo gives some different animations the same description (for example "Rifle Turn" and "Rifle Crouch Turn" are both "135 Degree Left Turn"), so later downloads replaced earlier ones. Shared descriptions now get the short Mixamo name added, like `135 Degree Left Turn (Rifle Crouch Turn).fbx`, plus a number if they still clash. Animations with a unique description keep their usual name.
+- **Special characters.** Names with characters such as `…`, curly quotes, long dashes or accents are simplified to plain ones, both for the file name and for the name sent to Mixamo. Mixamo's export failed on `…`.
+- **Names with commas.** Single animations whose names contain a comma (like "Legs Crossed, Reclining") are no longer treated as packs.
+- **Complete animation list.** Mixamo's paged list repeats some animations and skips others on each fetch. Repeats are removed, and animations already in your library are added back, so a run never misses any.
+- **Works with sorted folders.** If you sorted your animations (below), the app finds them in their category folders and doesn't download them again. New downloads land in `rig_XX/Animations/`; run the sorter again to file them.
+
+**Sort into category folders**
+
+`sort-animations.bat` sorts your standalone animations into folders, weapon first, so everything for one weapon stays together:
+
+```
+rig_65/Animations/
+├── Weapons/   Rifle/ (Shoot and Aim, Reload, Walk, Run, Turn, Strafe, Crouch and Prone, Cover, ...), Pistol/, Bow/, Grenade/
+├── Melee/     Sword and Shield, Great Sword, Sword, Axe, Dagger and Knife, Torch, Other
+├── Locomotion/ Idle, Walk, Run, Turn, Strafe, Jump, Crouch and Sneak, Prone and Crawl, Roll and Flip, ...
+├── Combat/    Boxing, Martial Arts, Punch and Kick, Block and Dodge
+├── Reactions/ Hit, Death, Knockdown and Get Up
+├── Emotes/    Gestures, Talking, Celebrate
+├── Dance/, Sports/, Cover/, Parkour and Climbing/, Sitting and Lying/, Interaction/, Poses/,
+└── Fitness/, Magic/, Creatures and Zombies/, Vehicles/, Swimming/, Other/
+```
+
+- Double-click `sort-animations.bat`, then drag your download folder (the one with `rig_65` and `_GIF`) into the window and press Enter.
+- Preview GIFs in `_GIF/` get the same folders. Packs in `_Packs/` stay as they are.
+- The library file is updated with the new paths and a `category` for each animation. A backup of it is saved first.
+- `undo-sort-animations.bat` puts everything back. Running the sorter again only moves animations that aren't sorted yet.
+- To see the plan without moving anything: `node scripts/sort-animations.mjs "<your folder>" --preview` writes `sort-preview.csv`.
+
+Every standalone Mixamo animation (2,446 of them) has a category listed in `scripts/sort-categories.json`. Animations missing from that list are sorted by the keyword rules in `scripts/sort-rules.mjs`. Some will land in an odd place; you can edit either file, or drag them to another folder and run the sorter again (it uses the library's paths).
 
 ---
 
