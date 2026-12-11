@@ -1,4 +1,11 @@
 /**
+ * Category folders for standalone Mixamo animations.
+ *
+ * src/data/sort-categories.json lists a folder for every standalone animation
+ * Mixamo had when it was made (by product id). The keyword rules below are the
+ * fallback for animations that are not in that list, such as ones Mixamo adds later.
+ */
+/*
  * Keyword rules for sorting Mixamo animations into category folders.
  *
  * scripts/sort-categories.json already lists a category for every standalone
@@ -120,7 +127,7 @@ const RULES = [
  * Pick a category folder (forward slashes, e.g. "Weapons/Rifle/Reload")
  * for an animation from its short name and description.
  */
-export function classify(name, description) {
+function classify(name, description) {
   const text = `${name || ''} | ${description || ''}`.toLowerCase();
   for (const [folder, re] of RULES) {
     if (!re.test(text)) continue;
@@ -129,3 +136,31 @@ export function classify(name, description) {
   }
   return 'Other';
 }
+
+
+let known = null;
+function knownCategories() {
+  if (known) return known;
+  try {
+    known = require('./data/sort-categories.json').categories || {};
+  } catch {
+    known = {};
+  }
+  return known;
+}
+
+/** Category for one animation: the list first, then the keyword rules. */
+function categoryFor(anim) {
+  if (!anim) return 'Other';
+  return knownCategories()[anim.id] || classify(anim.name, anim.description);
+}
+
+/** "Weapons/Rifle/Reload" -> safe folder names ["Weapons", "Rifle", "Reload"]. */
+function categoryParts(category) {
+  return String(category || 'Other')
+    .split(/[\\/]/)
+    .map(p => p.replace(/[<>:"|?*\x00-\x1f]+/g, '_').replace(/[. ]+$/, '').trim())
+    .filter(p => p && p !== '.' && p !== '..');
+}
+
+module.exports = { classify, categoryFor, categoryParts };
