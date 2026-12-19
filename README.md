@@ -2,13 +2,23 @@
 
 A Windows desktop app that downloads all your Mixamo animations (FBX and animated GIF previews) straight into category folders, like `Weapons/Rifle/Reload` or `Locomotion/Run`. Everything is done in the window: no command line and no batch files.
 
-![Electron](https://img.shields.io/badge/Electron-Desktop-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey) ![Release](https://img.shields.io/badge/Release-v2.1.0-blue) ![License](https://img.shields.io/badge/License-MIT-yellow)
+![Electron](https://img.shields.io/badge/Electron-Desktop-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey) ![Release](https://img.shields.io/badge/Release-v2.2.0-blue) ![License](https://img.shields.io/badge/License-MIT-yellow)
 
 ![Mixamo Downloader Sorter screenshot](docs/screenshot.png)
 
 > **Credit:** this app is built on [Mixamo Downloader](https://github.com/UnderFusion/mixamo-downloader) by **UnderFusion** (MIT license). The login panel, the Mixamo export and download flow, rig folders, packs and the animation library all come from that project. All credit for the original app goes to UnderFusion.
 
 ---
+
+## What's new in 2.2: My library
+
+A **My library** tab next to the Mixamo panel shows what you have downloaded and checks it.
+
+- **Browse** by category folder (Weapons → Rifle → Reload ...) or by pack, with a count for each. **Search** by name, Mixamo name or description.
+- **GIF previews** play right in the list. Click an animation for a bigger preview, its Mixamo name, description, file paths and size, plus **Show in folder** and **Open FBX**.
+- **Check all files** opens every FBX and GIF and makes sure it really is one: missing, empty, cut-off or damaged files are flagged. A full check of 3,188 animations takes a few seconds.
+- **Problems** in one place: a filter for missing files, damaged files or missing previews. **Move them aside** puts damaged files into a `_Damaged files` folder (nothing is deleted), and **Download all animations** then fetches them again.
+- Files in the folders that the library doesn't know about (your own copies, leftovers) are listed and left alone.
 
 ## What's new in 2.1
 
@@ -51,7 +61,7 @@ Fixes carried over from this fork's 1.x version:
 
 ## Install and run
 
-**Windows app:** build it once with the steps below (`npm run dist`), then double-click `Mixamo-Downloader-Sorter-2.1.0-portable.exe`. Nothing is installed. Windows may warn that the app is from an unknown publisher because it isn't code-signed: click **More info**, then **Run anyway**.
+**Windows app:** build it once with the steps below (`npm run dist`), then double-click `Mixamo-Downloader-Sorter-2.2.0-portable.exe`. Nothing is installed. Windows may warn that the app is from an unknown publisher because it isn't code-signed: click **More info**, then **Run anyway**.
 
 **From source** (needs [Node.js](https://nodejs.org/) 20 or newer):
 

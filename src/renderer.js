@@ -172,7 +172,7 @@ window.api.appInfo().then(info => {
 outputInput.value = store.get('outputDir', '');
 $('btnFolder').addEventListener('click', async () => {
   const folder = await window.api.selectFolder(outputInput.value);
-  if (folder) { outputInput.value = folder; store.set('outputDir', folder); }
+  if (folder) { outputInput.value = folder; store.set('outputDir', folder); outputInput.dispatchEvent(new Event('change')); }
 });
 $('btnOpenFolder').addEventListener('click', async () => {
   const err = await window.api.openFolder(outputInput.value);
@@ -360,6 +360,7 @@ function finish(result, doneLabel) {
     setStatus('', 'Error, see the activity log');
   }
   $('currentItem').textContent = '';
+  window.dispatchEvent(new Event('job-finished'));
 }
 
 $('btnDownload').addEventListener('click', async () => {
@@ -403,6 +404,7 @@ async function runSort(undo) {
   setBusy(true, undo ? 'Undoing sorting...' : 'Sorting...');
   const r = await window.api.sortFolder({ outputDir: outputInput.value, undo });
   setBusy(false);
+  window.dispatchEvent(new Event('job-finished'));
   if (r.ok) {
     const s = r.stats;
     $('phaseText').textContent = `Moved ${s.moved}. Already in place ${s.inPlace}.`;
