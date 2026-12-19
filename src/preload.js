@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('api', {
   openLog: () => ipcRenderer.invoke('open-log'),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   getCharacterId: () => ipcRenderer.invoke('get-character-id'),
+  tokenChanged: (token) => ipcRenderer.invoke('token-changed', token),
   // Interface size: scales the whole control window (text, buttons, layout)
   setUiScale: (factor) => webFrame.setZoomFactor(factor),
   onProgress: (callback) => {
@@ -19,6 +20,9 @@ contextBridge.exposeInMainWorld('api', {
   },
   onCharacterDetected: (callback) => {
     ipcRenderer.on('character-detected', (_event, id) => callback(id));
+  },
+  onLoginWait: (callback) => {
+    ipcRenderer.on('login-wait', (_event, data) => callback(data));
   },
   onZoomKey: (callback) => {
     ipcRenderer.on('zoom-key', (_event, data) => callback(data));
