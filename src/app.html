@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: mixlib:">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Mixamo Downloader Sorter</title>
   <link rel="stylesheet" href="app.css">
@@ -33,7 +33,11 @@
 
   <div class="main">
     <div class="browser-panel">
-      <div class="browser-bar">
+      <div class="tabs" role="tablist">
+        <button class="tab active" id="tabMixamo" role="tab">Mixamo</button>
+        <button class="tab" id="tabLibrary" role="tab">My library</button>
+      </div>
+      <div class="browser-bar" id="browserBar">
         <button class="nav-btn" id="btnBack" title="Back">&#9664;</button>
         <button class="nav-btn" id="btnForward" title="Forward">&#9654;</button>
         <button class="nav-btn" id="btnRefresh" title="Reload">&#8635;</button>
@@ -43,6 +47,28 @@
         <button class="nav-btn" id="btnWebZoomIn" title="Make the Mixamo page bigger">+</button>
       </div>
       <webview id="mixamo" src="https://www.mixamo.com/" partition="persist:mixamo" allowpopups></webview>
+
+      <div class="library-view hidden" id="libraryView">
+        <div class="lib-toolbar">
+          <select class="field-input" id="libRig" title="Rig"></select>
+          <input class="field-input" id="libSearch" type="search" placeholder="Search by name" spellcheck="false">
+          <select class="field-input" id="libFilter" title="Show">
+            <option value="all">Show all</option>
+            <option value="problems">Only problems</option>
+            <option value="missing">Missing files</option>
+            <option value="damaged">Empty or damaged files</option>
+            <option value="nogif">No GIF preview</option>
+          </select>
+          <button class="btn btn-secondary btn-sm" id="libCheck" title="Open every file and make sure it is a real FBX / GIF">Check all files</button>
+          <button class="nav-btn" id="libRefresh" title="Look at the folder again">&#8635;</button>
+        </div>
+        <div class="lib-progress hidden" id="libProgress"><div class="progress-bar-bg"><div class="progress-bar-fill" id="libProgressFill"></div></div><span id="libProgressText"></span></div>
+        <div class="lib-summary" id="libSummary"></div>
+        <div class="lib-body">
+          <div class="lib-groups" id="libGroups"></div>
+          <div class="lib-list" id="libList"></div>
+        </div>
+      </div>
     </div>
 
     <div class="splitter" id="splitter" title="Drag to resize"></div>
@@ -150,5 +176,6 @@
   </dialog>
 
   <script src="renderer.js"></script>
+  <script src="library-view.js"></script>
 </body>
 </html>

@@ -13,6 +13,13 @@ contextBridge.exposeInMainWorld('api', {
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   getCharacterId: () => ipcRenderer.invoke('get-character-id'),
   tokenChanged: (token) => ipcRenderer.invoke('token-changed', token),
+  libraryScan: (opts) => ipcRenderer.invoke('library-scan', opts),
+  libraryMoveAside: (opts) => ipcRenderer.invoke('library-move-aside', opts),
+  libraryShow: (rel) => ipcRenderer.invoke('library-show', rel),
+  libraryOpen: (rel) => ipcRenderer.invoke('library-open', rel),
+  onLibraryProgress: (callback) => {
+    ipcRenderer.on('library-progress', (_event, data) => callback(data));
+  },
   // Interface size: scales the whole control window (text, buttons, layout)
   setUiScale: (factor) => webFrame.setZoomFactor(factor),
   onProgress: (callback) => {

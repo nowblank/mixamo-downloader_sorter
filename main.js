@@ -1,11 +1,18 @@
 // Mixamo Downloader Sorter
 // Based on Mixamo Downloader by UnderFusion (MIT): https://github.com/UnderFusion/mixamo-downloader
 
-const { app, BrowserWindow, ipcMain, dialog, session, shell, Menu, screen, powerSaveBlocker, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, session, shell, Menu, screen, powerSaveBlocker, Notification, protocol, net } = require('electron');
+const { pathToFileURL } = require('url');
 const path = require('path');
 const fs = require('fs');
 const downloader = require('./src/downloader.js');
 const { sortFolder } = require('./src/sorter.js');
+const library = require('./src/library.js');
+
+// GIF previews in "My library" are shown through mixlib://gif/<path>, which only
+// serves .gif files inside the animations folder being looked at.
+protocol.registerSchemesAsPrivileged([{ scheme: 'mixlib', privileges: { standard: true, secure: true } }]);
+let libraryRoot = null;
 
 app.setName('Mixamo Downloader Sorter');
 // Keep using the old app's data folder, so the Mixamo login and the chosen
@@ -119,8 +126,26 @@ function handleZoomKeys(contents) {
   });
 }
 
+// A path relative to the animations folder, checked to stay inside it
+function insideRoot(root, rel) {
+  if (!root || typeof rel !== 'string' || !rel) return null;
+  const abs = path.resolve(root, ...rel.replace(/\\/g, '/').split('/'));
+  const r = path.relative(root, abs);
+  if (!r || r.startsWith('..') || path.isAbsolute(r)) return null;
+  return abs;
+}
+
 app.whenReady().then(() => {
   downloader.configure({ dataDir: userData() });
+  protocol.handle('mixlib', (req) => {
+    try {
+      const u = new URL(req.url);
+      const rel = decodeURIComponent(u.pathname.replace(/^\//, ''));
+      const abs = u.hostname === 'gif' && /\.gif$/i.test(rel) ? insideRoot(libraryRoot, rel) : null;
+      if (!abs) return new Response('Not found', { status: 404 });
+      return net.fetch(pathToFileURL(abs).toString());
+    } catch { return new Response('Not found', { status: 404 }); }
+  });
   const mixamoSession = session.fromPartition('persist:mixamo');
   mixamoSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   mixamoSession.setPermissionCheckHandler(() => false);
@@ -333,6 +358,44 @@ ipcMain.handle('sort-folder', async (_e, { outputDir, undo } = {}) => {
     abortController = null;
     finished();
   }
+});
+
+// ── My library ─────────────────────────────────────────────────────
+let libraryCheck = null;   // AbortController of a running file check
+ipcMain.handle('library-scan', async (_e, { outputDir, bones, deep } = {}) => {
+  const root = path.resolve(resolveOutputDir(outputDir));
+  if (libraryCheck) libraryCheck.abort();
+  const ac = libraryCheck = new AbortController();
+  try {
+    const result = await library.scanLibrary(root, { bones, deep: !!deep, abortSignal: ac.signal,
+      onProgress: (d) => send('library-progress', d) });
+    libraryRoot = root;
+    return { ok: true, root, aborted: ac.signal.aborted, ...result };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  } finally {
+    if (libraryCheck === ac) libraryCheck = null;
+  }
+});
+
+ipcMain.handle('library-move-aside', (_e, { outputDir, paths } = {}) => {
+  if (running) return { ok: false, error: 'Wait until the download has finished.' };
+  const root = path.resolve(resolveOutputDir(outputDir));
+  return { ok: true, ...library.moveAside(root, (paths || []).filter(p => insideRoot(root, p))) };
+});
+
+ipcMain.handle('library-show', (_e, rel) => {
+  const abs = insideRoot(libraryRoot, rel);
+  if (!abs) return false;
+  if (fs.existsSync(abs)) shell.showItemInFolder(abs);
+  else if (fs.existsSync(path.dirname(abs))) shell.openPath(path.dirname(abs));
+  return true;
+});
+
+ipcMain.handle('library-open', (_e, rel) => {
+  const abs = insideRoot(libraryRoot, rel);
+  if (!abs || !/\.(fbx|gif)$/i.test(abs) || !fs.existsSync(abs)) return 'File not found.';
+  return shell.openPath(abs);
 });
 
 ipcMain.handle('refresh-list', () => { downloader.clearCache(); return true; });
