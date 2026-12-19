@@ -87,6 +87,11 @@
         </label>
       </div>
 
+      <div class="banner hidden" id="loginBanner" role="alert">
+        <strong>Your Mixamo login ran out.</strong>
+        Log in again in the Mixamo panel on the left. The download is paused and carries on by itself once you're logged in.
+      </div>
+
       <div class="panel-section">
         <div class="panel-title">Download</div>
         <button class="btn btn-primary" id="btnDownload" disabled>Download all animations</button>
@@ -107,6 +112,12 @@
             <div class="stat-item"><div class="stat-value" id="statFailed">0</div><div class="stat-label">Errors</div></div>
           </div>
         </div>
+
+        <details class="tools problems hidden" id="problemsBox">
+          <summary id="problemsTitle">Problems</summary>
+          <div class="problem-list" id="problemsList"></div>
+          <p>Click <b>Download all animations</b> again to try these once more. Files you already have are skipped.</p>
+        </details>
       </div>
 
       <div class="panel-section">

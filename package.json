@@ -1,19 +1,20 @@
 {
   "name": "mixamo-downloader-sorter",
   "productName": "Mixamo Downloader Sorter",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Download all your Mixamo animations straight into category folders. Based on Mixamo Downloader by UnderFusion.",
   "author": "nowblank (based on Mixamo Downloader by UnderFusion)",
   "license": "MIT",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node test/speed-test.js",
+    "test": "node test/reliability-test.js && node test/speed-test.js",
     "dist": "electron-builder --win portable zip --x64"
   },
   "devDependencies": {
     "electron": "^33.0.0",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "resedit": "^2.0.3"
   },
   "build": {
     "appId": "com.nowblank.mixamo-downloader-sorter",
@@ -37,6 +38,7 @@
     },
     "portable": {
       "artifactName": "Mixamo-Downloader-Sorter-${version}-portable.exe"
-    }
+    },
+    "afterPack": "build/after-pack.js"
   }
 }

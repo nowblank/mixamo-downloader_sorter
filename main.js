@@ -1,7 +1,7 @@
 // Mixamo Downloader Sorter
 // Based on Mixamo Downloader by UnderFusion (MIT): https://github.com/UnderFusion/mixamo-downloader
 
-const { app, BrowserWindow, ipcMain, dialog, session, shell, Menu, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, session, shell, Menu, screen, powerSaveBlocker, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const downloader = require('./src/downloader.js');
@@ -20,6 +20,9 @@ app.on('second-instance', () => {
 let mainWindow;
 let abortController = null;
 let running = false;
+let jobDone = null;        // resolves when the running job has finished
+let quitting = false;
+let loginWaiter = null;    // pending "log in again" request: { resolve }
 
 // Hosts allowed inside the app (Mixamo + Adobe login incl. social sign-in providers).
 // Everything else opens in the system browser.
@@ -30,6 +33,7 @@ function isAllowedUrl(url) {
     return u.protocol === 'https:' && ALLOWED_HOSTS.test(u.hostname);
   } catch { return false; }
 }
+const isHttps = (url) => { try { return new URL(url).protocol === 'https:'; } catch { return false; } };
 
 // Links the app itself may open in the system browser (credits, project page)
 const EXTERNAL_LINKS = new Set([
@@ -117,6 +121,9 @@ function handleZoomKeys(contents) {
 
 app.whenReady().then(() => {
   downloader.configure({ dataDir: userData() });
+  const mixamoSession = session.fromPartition('persist:mixamo');
+  mixamoSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  mixamoSession.setPermissionCheckHandler(() => false);
 
   // Only an Edit menu (for copy/paste in the login form). The bar itself is hidden.
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'editMenu' }]));
@@ -127,6 +134,7 @@ app.whenReady().then(() => {
     minWidth: 760,
     minHeight: 520,
     title: 'Mixamo Downloader Sorter',
+    icon: path.join(__dirname, 'src', 'icon.png'),
     backgroundColor: '#0d1117',
     autoHideMenuBar: true,
     show: false,
@@ -139,7 +147,26 @@ app.whenReady().then(() => {
   });
   if (state.maximized) mainWindow.maximize();
   mainWindow.once('ready-to-show', () => mainWindow.show());
-  mainWindow.on('close', saveWindowState);
+  mainWindow.on('close', (e) => {
+    saveWindowState();
+    if (!running || quitting) return;
+    // A download is running: ask first, then stop it cleanly so the library is saved
+    e.preventDefault();
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: 'question', buttons: ['Stop and close', 'Keep going'], defaultId: 1, cancelId: 1,
+      title: 'Mixamo Downloader Sorter',
+      message: 'A download is still running.',
+      detail: 'If you close now, it stops after saving what is done. Next time, it carries on where it stopped.',
+    });
+    if (choice !== 0) return;
+    quitting = true;
+    if (abortController) abortController.abort();
+    if (loginWaiter) loginWaiter.resolve(null);
+    const timeout = new Promise(r => setTimeout(r, 20000));
+    Promise.race([jobDone, timeout]).finally(() => { if (!mainWindow.isDestroyed()) mainWindow.close(); });
+  });
+  // The window shows only the app's own page
+  mainWindow.webContents.on('will-navigate', (e) => e.preventDefault());
 
   mainWindow.loadFile(path.join(__dirname, 'src', 'app.html'));
   handleZoomKeys(mainWindow.webContents);
@@ -152,14 +179,34 @@ app.whenReady().then(() => {
   });
 });
 
-// Harden the embedded <webview>: popups only for Mixamo/Adobe (login), the rest goes to the system browser
+// Harden the embedded Mixamo panel and the login popups it opens:
+// - popups only for Mixamo/Adobe and the sign-in providers, the rest opens in your browser
+// - pages may only go to https addresses
+// - no camera, microphone, location or other permissions
 app.on('web-contents-created', (_e, contents) => {
-  if (contents.getType() !== 'webview') return;
-  handleZoomKeys(contents);
+  if (mainWindow && contents === mainWindow.webContents) return;
+  if (contents.getType() === 'webview') handleZoomKeys(contents);
   contents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedUrl(url)) return { action: 'allow' };
-    if (/^https?:/i.test(url)) shell.openExternal(url);
+    if (isAllowedUrl(url)) {
+      return { action: 'allow', overrideBrowserWindowOptions: {
+        autoHideMenuBar: true,
+        webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+      } };
+    }
+    if (isHttps(url) || /^http:/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
+  });
+  contents.on('will-navigate', (e, url) => { if (!isHttps(url)) e.preventDefault(); });
+  contents.on('will-redirect', (e, url) => { if (!isHttps(url)) e.preventDefault(); });
+});
+
+// The page may only add the Mixamo panel, never one with extra powers
+app.on('web-contents-created', (_e, contents) => {
+  contents.on('will-attach-webview', (e, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    if (!isAllowedUrl(params.src) || params.partition !== 'persist:mixamo') e.preventDefault();
   });
 });
 
@@ -186,11 +233,50 @@ ipcMain.handle('select-folder', async (_e, current) => {
 
 ipcMain.handle('get-character-id', () => lastCharacterId);
 
+// Taskbar button progress, from the same events the window shows
+function taskbarProgress(d) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  let f = null;
+  if (d.type === 'list' && d.totalPages) f = d.page / d.totalPages * 0.05;
+  else if (d.type === 'checking' && d.total) f = 0.05 + d.done / d.total * 0.05;
+  else if (d.type === 'statsUpdate' && d.queueTotal) f = 0.1 + d.queueDone / d.queueTotal * 0.9;
+  else if ((d.type === 'gif-progress' || d.type === 'sort-progress') && d.total) f = d.done / d.total;
+  if (f !== null) mainWindow.setProgressBar(Math.min(1, f));
+}
+
+// When the window isn't in front, say that the job ended
+function notifyDone(title, body) {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFocused()) return;
+  mainWindow.flashFrame(true);
+  try { if (Notification.isSupported()) new Notification({ title, body, silent: false }).show(); } catch { /* not available */ }
+}
+
+// Mixamo said the login ran out: ask the window to get a new one, and wait
+function waitForNewLogin(oldToken) {
+  if (loginWaiter) loginWaiter.resolve(null);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => finish(null), 30 * 60 * 1000);
+    const onAbort = () => finish(null);
+    abortController?.signal.addEventListener('abort', onAbort, { once: true });
+    function finish(token) {
+      clearTimeout(timer);
+      abortController?.signal.removeEventListener('abort', onAbort);
+      if (loginWaiter?.resolve === finish) loginWaiter = null;
+      send('login-wait', { waiting: false, renewed: !!token });
+      resolve(token);
+    }
+    loginWaiter = { resolve: finish, oldToken };
+    send('login-wait', { waiting: true });
+  });
+}
+
 // Shared runner: only one job at a time
-async function runJob(fn, opts) {
+async function runJob(fn, opts, label) {
   if (running) return { ok: false, error: 'Something is already running.' };
   running = true;
   abortController = new AbortController();
+  let finished; jobDone = new Promise(r => { finished = r; });
+  const blocker = powerSaveBlocker.start('prevent-app-suspension');   // the PC won't sleep mid-download
   try {
     const stats = await fn({
       bearer: opts.token,
@@ -200,30 +286,52 @@ async function runJob(fn, opts) {
       rigBones: parseInt(opts.rigBones, 10) || 65,
       sortIntoFolders: opts.sortIntoFolders !== false,
       abortSignal: abortController.signal,
-      onProgress: (data) => send('download-progress', data),
+      renewLogin: waitForNewLogin,
+      onProgress: (data) => { send('download-progress', data); taskbarProgress(data); },
     });
-    return { ok: true, stats, aborted: abortController.signal.aborted };
+    const aborted = abortController.signal.aborted;
+    if (!aborted) notifyDone(`${label} finished`, `Downloaded ${stats.downloaded}${stats.failed ? `, ${stats.failed} failed` : ''}.`);
+    return { ok: true, stats, aborted };
   } catch (err) {
+    notifyDone(`${label} stopped`, err.message.slice(0, 120));
     return { ok: false, error: err.message };
   } finally {
+    powerSaveBlocker.stop(blocker);
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setProgressBar(-1);
+    if (loginWaiter) loginWaiter.resolve(null);
     running = false;
     abortController = null;
+    finished();
   }
 }
 
-ipcMain.handle('start-download', (_e, opts) => runJob(downloader.downloadAll, opts || {}));
-ipcMain.handle('download-gifs', (_e, opts) => runJob(downloader.downloadAllGifs, opts || {}));
+// The window found a (new) Mixamo login token
+ipcMain.handle('token-changed', (_e, token) => {
+  if (typeof token !== 'string' || token.length < 20) return false;
+  if (running) downloader.setToken(token);
+  if (loginWaiter && token !== loginWaiter.oldToken) loginWaiter.resolve(token);
+  return true;
+});
+
+ipcMain.handle('start-download', (_e, opts) => runJob(downloader.downloadAll, opts || {}, 'Download'));
+ipcMain.handle('download-gifs', (_e, opts) => runJob(downloader.downloadAllGifs, opts || {}, 'GIF previews'));
 
 ipcMain.handle('sort-folder', async (_e, { outputDir, undo } = {}) => {
   if (running) return { ok: false, error: 'Something is already running.' };
   running = true;
+  abortController = new AbortController();
+  let finished; jobDone = new Promise(r => { finished = r; });
   try {
-    const stats = await sortFolder(resolveOutputDir(outputDir), { undo: !!undo, onProgress: (d) => send('download-progress', d) });
+    const stats = await sortFolder(resolveOutputDir(outputDir), { undo: !!undo, abortSignal: abortController.signal,
+      onProgress: (d) => { send('download-progress', d); taskbarProgress(d); } });
     return { ok: true, stats };
   } catch (err) {
     return { ok: false, error: err.message };
   } finally {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setProgressBar(-1);
     running = false;
+    abortController = null;
+    finished();
   }
 });
 

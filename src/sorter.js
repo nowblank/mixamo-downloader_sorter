@@ -14,6 +14,7 @@
 const fs   = require('fs');
 const path = require('path');
 const { categoryFor, categoryParts } = require('./categories');
+const { libraryFolderBelow, wrongFolderMessage } = require('./folders');
 
 const yieldToUi = () => new Promise(r => setImmediate(r));
 
@@ -36,11 +37,13 @@ function removeEmptyFolders(dir) {
  * @param {string} root  the download folder (holds animation-library-XX.json, rig_XX/, _GIF/)
  * @param {{undo?: boolean, onProgress?: Function}} opts
  */
-async function sortFolder(root, { undo = false, onProgress } = {}) {
+async function sortFolder(root, { undo = false, onProgress, abortSignal } = {}) {
   root = path.resolve(root || '');
   if (!fs.existsSync(root)) throw new Error(`Folder not found: ${root}`);
   const libFiles = fs.readdirSync(root).filter(f => /^animation-library-\d+\.json$/.test(f));
   if (libFiles.length === 0) {
+    const below = libraryFolderBelow(root);
+    if (below) throw new Error(wrongFolderMessage(root, below));
     throw new Error('This folder has no animation-library file. Pick the folder you download into (the one with rig_65 and _GIF).');
   }
 
@@ -66,12 +69,16 @@ async function sortFolder(root, { undo = false, onProgress } = {}) {
   }
 
   for (const libName of libFiles) {
+    if (abortSignal?.aborted) break;
     const libPath = path.join(root, libName);
-    const library = JSON.parse(fs.readFileSync(libPath, 'utf8'));
+    let library;
+    try { library = JSON.parse(fs.readFileSync(libPath, 'utf8')); }
+    catch (err) { throw new Error(`${libName} could not be read (${err.message}). Nothing was moved.`); }
     const entries = Array.isArray(library.animations) ? library.animations : Object.values(library.animations || {});
     let changed = false;
 
     for (let i = 0; i < entries.length; i++) {
+      if (abortSignal?.aborted) break;   // what was moved so far is still saved below
       if (i % 200 === 0) { await yieldToUi(); onProgress?.({ type: 'sort-progress', done: i, total: entries.length, library: libName }); }
       const e = entries[i];
       if (e.pack || !e.fbx_file) continue;
@@ -122,7 +129,7 @@ async function sortFolder(root, { undo = false, onProgress } = {}) {
   if (errors.length) fs.writeFileSync(errorFile, errors.join('\r\n') + '\r\n', 'utf8');
   else if (fs.existsSync(errorFile)) fs.unlinkSync(errorFile);
 
-  return { ...totals, errorFile: errors.length ? errorFile : null };
+  return { ...totals, aborted: !!abortSignal?.aborted, errorFile: errors.length ? errorFile : null };
 }
 
 module.exports = { sortFolder };

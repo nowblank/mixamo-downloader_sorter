@@ -2,13 +2,29 @@
 
 A Windows desktop app that downloads all your Mixamo animations (FBX and animated GIF previews) straight into category folders, like `Weapons/Rifle/Reload` or `Locomotion/Run`. Everything is done in the window: no command line and no batch files.
 
-![Electron](https://img.shields.io/badge/Electron-Desktop-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey) ![Release](https://img.shields.io/badge/Release-v2.0.0-blue) ![License](https://img.shields.io/badge/License-MIT-yellow)
+![Electron](https://img.shields.io/badge/Electron-Desktop-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey) ![Release](https://img.shields.io/badge/Release-v2.1.0-blue) ![License](https://img.shields.io/badge/License-MIT-yellow)
 
 ![Mixamo Downloader Sorter screenshot](docs/screenshot.png)
 
 > **Credit:** this app is built on [Mixamo Downloader](https://github.com/UnderFusion/mixamo-downloader) by **UnderFusion** (MIT license). The login panel, the Mixamo export and download flow, rig folders, packs and the animation library all come from that project. All credit for the original app goes to UnderFusion.
 
 ---
+
+## What's new in 2.1
+
+Version 2.1 is about long runs finishing on their own and never harming a library you already have.
+
+- **Login runs out mid-run?** The download pauses and asks you to log in again in the Mixamo panel. As soon as you're back in, it carries on by itself. A login that Mixamo refreshes on its own is picked up too.
+- **Failed items are tried again** once at the end of the run. Whatever still fails is listed under **Problems**, with the reason.
+- **Stop is instant**, even while Mixamo has asked the app to wait. Closing the window during a download asks first, then stops cleanly and saves the library.
+- **Your PC won't go to sleep** in the middle of a download, the taskbar button shows progress, and you get a notification when a run ends while the window is in the background.
+- **File names never move between animations.** An animation keeps the file name it has in your library, so a new Mixamo animation with the same description can never take over an existing file. A file only counts as "already there" if no other animation's library entry points to it.
+- **Wrong folder warning.** If you choose the folder *above* your animations folder, the app tells you which folder to pick instead and changes nothing. (Older versions could move the whole folder into `rig_25`.) Loose `.fbx` files of your own are never moved or deleted.
+- **Library safety.** A backup of the library file (`animation-library-65.json.bak`) is made at the start of every run. If the library can't be read, the backup is used, or the run stops without touching anything. Saving retries when antivirus or a sync tool is holding the file.
+- **Packs:** motions whose names differ only in upper/lower case get separate files, and pack motions no longer replace the library entry of the same standalone animation.
+- **Leftovers** of downloads cut off by a crash or power cut (`.part` files) are cleaned up, and the file is downloaded again.
+- **Windows-safe names** (no trailing dots, no reserved names like `CON`), an export that took too long can no longer be saved under the next animation's name, and the Mixamo panel gets no camera, microphone or location access.
+- **App icon** and version details in the Windows app.
 
 ## What's new in 2.0
 
@@ -35,7 +51,7 @@ Fixes carried over from this fork's 1.x version:
 
 ## Install and run
 
-**Windows app:** build it once with the steps below (`npm run dist`), then double-click `Mixamo-Downloader-Sorter-2.0.0-portable.exe`. Nothing is installed. Windows may warn that the app is from an unknown publisher because it isn't code-signed: click **More info**, then **Run anyway**.
+**Windows app:** build it once with the steps below (`npm run dist`), then double-click `Mixamo-Downloader-Sorter-2.1.0-portable.exe`. Nothing is installed. Windows may warn that the app is from an unknown publisher because it isn't code-signed: click **More info**, then **Run anyway**.
 
 **From source** (needs [Node.js](https://nodejs.org/) 20 or newer):
 
@@ -89,7 +105,9 @@ Every standalone Mixamo animation known today (2,446 of them) has a category in 
 
 **`Export failed: 404` on every animation.** The Character ID does not belong to your Mixamo account. Click any animation in the Mixamo panel so the ID is detected again, or clear the field. After 3 such failures the app stops and says so.
 
-**`Mixamo rejected the login token (401/403)`.** Your Adobe session expired. Reload the Mixamo panel, log in again and start again. Files you already have are skipped.
+**Your Mixamo login ran out.** A yellow note appears and the download waits. Log in again in the Mixamo panel; the download carries on by itself. If it waits more than 30 minutes, it stops, and the next run carries on where it stopped.
+
+**"has no animation library, but the folder inside it has one".** You chose the folder above your animations folder. Click **Choose** and pick the folder the message names.
 
 **The download stopped after many errors in a row.** If 25 items fail in a row, the app stops (Mixamo is usually down or limiting requests). Check the log and run again later. Finished files are kept.
 
@@ -153,8 +171,9 @@ const unique = lib.animations.filter(a => !a.pack || !a.standalone_duplicate);
 ## Notes
 
 - The animation list cache, `download.log` and the window settings are kept in the app's data folder (`%APPDATA%\mixamo-downloader`), not in your animations folder.
+- `animation-library-{N}.json.bak` next to the library is the copy from the start of the last run.
 - Exports go one at a time, because Mixamo only runs one export per character. The app slows down by itself if Mixamo asks it to.
-- `test/` has a simulated Mixamo used to check speed and behaviour without touching the real site (`npm test`).
+- `test/` has a simulated Mixamo used to check speed and behaviour without touching the real site (`npm test`): expired logins, failed downloads, Stop during long waits, damaged libraries, wrong folders, name changes and cut-off downloads.
 
 ---
 

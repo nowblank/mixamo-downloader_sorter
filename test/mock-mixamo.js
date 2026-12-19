@@ -2,7 +2,11 @@
 // It answers the same calls the app makes, with made-up delays.
 const http = require('http');
 
-function createMock({ catalog, packs = [], latency = {}, jobMs = 1500, fail429Every = 0 } = {}) {
+// Options for the tests:
+//   expiredTokens: Set of tokens answered with 401 (a login that ran out)
+//   failFiles: { "<product name>": n } fail that file's download n times with 500
+//   retryAfter: seconds sent with a 429
+function createMock({ catalog, packs = [], latency = {}, jobMs = 1500, fail429Every = 0, expiredTokens = new Set(), failFiles = {}, retryAfter = 1 } = {}) {
   const L = { list: 150, product: 120, export: 150, monitor: 80, file: 700, gif: 250, ...latency };
   const counts = {}; const jobs = {}; let overlaps = 0, reqNo = 0;
   const bump = k => { counts[k] = (counts[k] || 0) + 1; };
@@ -13,10 +17,12 @@ function createMock({ catalog, packs = [], latency = {}, jobMs = 1500, fail429Ev
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     const send = (ms, code, body, type = 'application/json') => setTimeout(() => {
-      res.writeHead(code, { 'content-type': type, ...(code === 429 ? { 'retry-after': '1' } : {}) });
+      res.writeHead(code, { 'content-type': type, ...(code === 429 ? { 'retry-after': String(retryAfter) } : {}) });
       res.end(type === 'application/json' ? JSON.stringify(body) : body);
     }, ms);
     reqNo++;
+    const token = (req.headers.authorization || '').replace(/^Bearer /, '');
+    if (url.pathname.startsWith('/api/') && expiredTokens.has(token)) { bump('401'); return send(10, 401, { error: 'expired' }); }
     if (fail429Every && url.pathname.startsWith('/api/') && reqNo % fail429Every === 0) { bump('429'); return send(10, 429, { error: 'slow down' }); }
     let m;
     if (url.pathname === '/api/v1/products') {
@@ -39,7 +45,7 @@ function createMock({ catalog, packs = [], latency = {}, jobMs = 1500, fail429Ev
         const b = JSON.parse(body);
         const j = jobs[b.character_id];
         if (j && Date.now() < j.doneAt) overlaps++;
-        jobs[b.character_id] = { doneAt: Date.now() + jobMs, name: b.product_name };
+        jobs[b.character_id] = { doneAt: Date.now() + jobMs, name: b.product_name, no: (counts.export || 0) };
         send(L.export, 202, { status: 'processing' });
       });
       return;
@@ -49,15 +55,20 @@ function createMock({ catalog, packs = [], latency = {}, jobMs = 1500, fail429Ev
       const j = jobs[m[1]];
       if (!j) return send(L.monitor, 404, {});
       if (Date.now() < j.doneAt) return send(L.monitor, 202, { status: 'processing' });
-      return send(L.monitor, 200, { status: 'completed', job_result: `${base}/files/${encodeURIComponent(j.name)}.fbx` });
+      return send(L.monitor, 200, { status: 'completed', job_result: `${base}/files/${encodeURIComponent(j.name)}.fbx?job=${j.no}` });
     }
-    if (url.pathname.startsWith('/files/')) { bump('file'); return send(L.file, 200, Buffer.alloc(2048, 1), 'application/octet-stream'); }
+    if (url.pathname.startsWith('/files/')) {
+      bump('file');
+      const nm = decodeURIComponent(url.pathname.slice(7).replace(/\.fbx$/, ''));
+      if (failFiles[nm] > 0) { failFiles[nm]--; bump('file500'); return send(10, 500, {}); }
+      return send(L.file, 200, Buffer.alloc(2048, 1), 'application/octet-stream');
+    }
     if (url.pathname.startsWith('/gifs/')) { bump('gif'); return send(L.gif, 200, Buffer.alloc(512, 2), 'image/gif'); }
     send(5, 404, {});
   });
   return new Promise(resolve => server.listen(0, '127.0.0.1', () => {
     base = `http://127.0.0.1:${server.address().port}`;
-    resolve({ base, counts, get overlaps() { return overlaps; }, close: () => server.close() });
+    resolve({ base, counts, jobs, get overlaps() { return overlaps; }, close: () => { server.closeAllConnections?.(); server.close(); } });
   }));
 }
 

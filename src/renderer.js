@@ -95,16 +95,32 @@ function setStatus(cls, text) {
   $('statusText').textContent = text;
 }
 
+let lastToken = null;
 async function checkForToken() {
   try {
     const token = await webview.executeJavaScript('(() => { try { return localStorage.getItem("access_token") || ""; } catch { return ""; } })()');
     currentToken = token && token.length > 20 ? token : null;
+    // A new login (or one Mixamo refreshed by itself) is passed on to a running download
+    if (currentToken && currentToken !== lastToken) { lastToken = currentToken; window.api.tokenChanged(currentToken); }
     if (!busy) {
       setStatus(currentToken ? 'ok' : '', currentToken ? 'Logged in' : 'Not logged in. Log in to Mixamo on the left.');
       updateButtons();
     }
   } catch { /* page not ready */ }
 }
+
+// ── Login ran out during a download ─────────────────────────────
+window.api.onLoginWait(({ waiting, renewed }) => {
+  $('loginBanner').classList.toggle('hidden', !waiting);
+  if (waiting) {
+    setStatus('working', 'Waiting for you to log in again');
+    addLog('Your Mixamo login ran out. Log in again on the left; the download carries on by itself.', 'skip');
+    try { webview.reload(); } catch { /* not ready */ }
+  } else if (busy) {
+    setStatus('working', 'Downloading...');
+    if (renewed) addLog('Logged in again. Carrying on.', 'ok');
+  }
+});
 
 // ── Character ID ────────────────────────────────────────────────
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -208,7 +224,17 @@ function eta(done, total) {
   const mins = Math.round(perItem * (total - done) / 60000);
   return mins >= 60 ? ` About ${Math.floor(mins / 60)} h ${mins % 60} min left.` : ` About ${Math.max(1, mins)} min left.`;
 }
+function showProblems(items) {
+  const box = $('problemsBox'), list = $('problemsList');
+  list.textContent = '';
+  if (!items || !items.length) { box.classList.add('hidden'); return; }
+  for (const t of items.slice(0, 500)) { const d = document.createElement('div'); d.textContent = t; list.appendChild(d); }
+  $('problemsTitle').textContent = `Problems (${items.length})`;
+  box.classList.remove('hidden');
+}
+
 function resetProgress() {
+  showProblems([]);
   Object.keys(stats).forEach(k => { stats[k] = 0; });
   queueTotal = 0; queueDone = 0; startedAt = 0;
   $('phaseText').textContent = '';
@@ -234,6 +260,11 @@ window.api.onProgress((d) => {
       render();
       break;
     case 'phase':
+      if (d.phase === 'retrying') {
+        startedAt = Date.now(); queueTotal = d.total;
+        $('phaseText').textContent = `Trying ${d.total} failed item${d.total === 1 ? '' : 's'} once more`;
+        setBar(0, d.total);
+      }
       if (d.phase === 'downloading') {
         startedAt = Date.now();
         $('phaseText').textContent = queueTotal ? `Downloading ${queueTotal} items` : 'Nothing new to download';
@@ -247,7 +278,7 @@ window.api.onProgress((d) => {
       addLog(`OK: ${d.name} (${(d.bytes / 1024 / 1024).toFixed(2)} MB)`, 'ok');
       break;
     case 'error':
-      addLog(`Error: ${d.name}: ${d.error}`, 'err');
+      addLog(`Error: ${d.name}: ${d.error}${d.retrying ? ' (tried again at the end)' : ''}`, 'err');
       break;
     case 'statsUpdate':
       Object.assign(stats, d.stats); render();
@@ -315,8 +346,10 @@ function jobOptions() {
 
 function finish(result, doneLabel) {
   setBusy(false);
+  $('loginBanner').classList.add('hidden');
   if (result.ok) {
     const s = result.stats;
+    showProblems(s.failedItems);
     if (s.downloaded !== undefined) {
       addLog(`${result.aborted ? 'Stopped' : doneLabel}. Downloaded ${s.downloaded}, already had ${s.exists ?? s.skipped ?? 0}${s.sorted ? `, moved ${s.sorted} into folders` : ''}, errors ${s.failed}.`, 'ok');
     }
@@ -374,7 +407,7 @@ async function runSort(undo) {
     const s = r.stats;
     $('phaseText').textContent = `Moved ${s.moved}. Already in place ${s.inPlace}.`;
     setBar(1, 1);
-    addLog(`${undo ? 'Undo' : 'Sorting'} done. Moved ${s.moved}, already in place ${s.inPlace}, missing ${s.missing}, problems ${s.problems}.`, 'ok');
+    addLog(`${undo ? 'Undo' : 'Sorting'} ${s.aborted ? 'stopped' : 'done'}. Moved ${s.moved}, already in place ${s.inPlace}, missing ${s.missing}, problems ${s.problems}.`, 'ok');
     if (s.errorFile) addLog(`Problems are listed in ${s.errorFile}`, 'skip');
   } else {
     addLog('Error: ' + r.error, 'err');

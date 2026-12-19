@@ -23,6 +23,7 @@ const fs   = require('fs');
 const fsp  = fs.promises;
 const path = require('path');
 const { categoryFor, categoryParts } = require('./categories');
+const { libraryFolderBelow, wrongFolderMessage } = require('./folders');
 
 const API_BASE           = 'https://www.mixamo.com/api/v1';
 const PAGE_LIMIT         = 96;
@@ -38,6 +39,8 @@ const DOWNLOAD_WORKERS   = 4;       // FBX/GIF files downloaded at the same time
 const GIF_WORKERS        = 6;       // GIF-only mode
 const PREFETCH_AHEAD     = 2;       // product details fetched ahead of the export
 const LIBRARY_SAVE_MS    = 5000;
+const MAX_RETRY_AFTER_MS = 120000;  // never wait longer than this for one "slow down" answer
+const LOGIN_WAIT_MS      = 30 * 60 * 1000; // how long a run waits for you to log in again
 const CACHE_MAX_AGE_MS   = 24 * 60 * 60 * 1000; // 24h
 const UUID_RE            = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -79,37 +82,54 @@ function simplifyName(name) {
     .replace(/\s+/g, ' ').trim();
 }
 
+const WIN_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 function sanitize(name) {
-  return simplifyName(name ?? 'unnamed')
+  let s = simplifyName(name ?? 'unnamed')
     .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_')
     .replace(/\s+/g, ' ')
     .trim()
-    || 'unnamed';
+    .replace(/[. ]+$/, '');               // Windows drops trailing dots/spaces, Explorer can't open such folders
+  if (WIN_RESERVED.test(s)) s = '_' + s;  // CON, NUL, COM1 ... are not allowed as names on Windows
+  return s || 'unnamed';
 }
 
 // Unique file names for standalone animations. Mixamo reuses descriptions
 // (e.g. "Rifle Turn" and "Rifle Crouch Turn" are both "135 Degree Left Turn"),
 // which made later downloads overwrite earlier ones. Unique descriptions keep
 // their plain name; shared ones get "(short name)" and, if still shared, a number.
-function buildStandaloneNames(allAnims) {
+// An animation the library already knows keeps its file name for good, so a
+// change in Mixamo's list can never shift names onto other animations. Only
+// new animations get a name, and never one that another animation uses.
+function buildStandaloneNames(allAnims, libraryEntries = {}) {
   const seen = new Set();
   const regular = allAnims.filter(a => {
     if (!a || !a.id || seen.has(a.id)) return false;
     seen.add(a.id);
     return a.type !== 'MotionPack';
   });
+  const names = {};
+  const taken = new Set();   // lower-case names in use
+  for (const e of Object.values(libraryEntries || {})) {
+    if (!e || !e.id || e.pack || !e.fbx_file) continue;
+    const base = path.posix.basename(toPosix(e.fbx_file)).replace(/\.fbx$/i, '');
+    if (!base || taken.has(base.toLowerCase())) continue;
+    names[e.id] = base;
+    taken.add(base.toLowerCase());
+  }
   const byDesc = {};
   for (const a of regular) (byDesc[sanitize(a.description || a.name).toLowerCase()] ||= []).push(a);
-  const names = {};
   for (const group of Object.values(byDesc)) {
-    if (group.length === 1) { names[group[0].id] = sanitize(group[0].description || group[0].name); continue; }
-    group.sort((x, y) => String(x.id).localeCompare(String(y.id)));  // stable order across runs
-    const used = {};
-    for (const a of group) {
-      const base = sanitize(`${a.description || a.name} (${a.name})`);
-      const key  = base.toLowerCase();
-      used[key] = (used[key] || 0) + 1;
-      names[a.id] = used[key] === 1 ? base : `${base} ${used[key]}`;
+    const fresh = group.filter(a => !names[a.id]);
+    if (!fresh.length) continue;
+    fresh.sort((x, y) => String(x.id).localeCompare(String(y.id)));  // stable order across runs
+    for (const a of fresh) {
+      const plain = sanitize(a.description || a.name);
+      // A description shared with another animation gets "(short name)" added
+      let base = group.length === 1 && !taken.has(plain.toLowerCase()) ? plain : sanitize(`${a.description || a.name} (${a.name})`);
+      let name = base, n = 1;
+      while (taken.has(name.toLowerCase())) name = `${base} ${++n}`;
+      names[a.id] = name;
+      taken.add(name.toLowerCase());
     }
   }
   return names;
@@ -159,8 +179,46 @@ function getAllLibraryFiles(outputDir) {
     .map(f => path.join(outputDir, f));
 }
 
-function sleep(ms) {
-  return new Promise(r => setTimeout(r, ms));
+// The current run: its stop signal, the login token in use, and how to ask
+// for a new login when Mixamo says the old one expired.
+const run = { signal: null, token: null, renewLogin: null, renewing: null };
+
+class AbortedError extends Error {
+  constructor() { super('Stopped'); this.name = 'AbortedError'; }
+}
+const isAbort = (err) => err instanceof AbortedError || err?.name === 'AbortedError';
+
+// Waits, but ends at once (with AbortedError) when Stop is pressed.
+function sleep(ms, signal = run.signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new AbortedError());
+    const onAbort = () => { clearTimeout(t); reject(new AbortedError()); };
+    const t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+// Use a token Mixamo's page refreshed on its own while a run is going.
+function setToken(token) {
+  if (token && typeof token === 'string') run.token = token;
+}
+
+// One login request at a time, shared by every call that hit the expiry.
+function renewLogin() {
+  if (!run.renewLogin) return Promise.resolve(null);
+  if (!run.renewing) {
+    run.renewing = Promise.resolve(run.renewLogin(run.token))
+      .then(t => { if (t) run.token = t; return t || null; })
+      .finally(() => { run.renewing = null; });
+  }
+  return run.renewing;
+}
+
+function startRun({ bearer, abortSignal, renewLogin: renew }) {
+  run.signal = abortSignal || null;
+  run.token = bearer || null;
+  run.renewLogin = renew || null;
+  run.renewing = null;
 }
 const yieldToUi = () => new Promise(r => setImmediate(r));
 
@@ -197,10 +255,13 @@ const pace = {
   gapMs: 0,
   until: 0,
   onSlow: null,
-  reset() { this.gapMs = 0; this.until = 0; },
-  async wait() {
-    const now = Date.now();
-    if (this.until > now) await sleep(this.until - now);
+  last: 0,
+  reset() { this.gapMs = 0; this.until = 0; this.last = 0; },
+  async wait(signal) {
+    // After a 429, calls go out one by one with a gap, not all at once
+    const next = Math.max(this.until, this.gapMs ? this.last + Math.floor(this.gapMs / 4) : 0);
+    this.last = Math.max(Date.now(), next);
+    if (next > Date.now()) await sleep(next - Date.now(), signal);
   },
   slowDown(retryAfterMs) {
     this.gapMs = Math.min(Math.max(this.gapMs * 2, 1000), 20000);
@@ -213,26 +274,44 @@ const pace = {
 
 // ── HTTP helper: timeout + retry on 429 / 5xx / network errors ───────
 
+// Mixamo API calls stop at once on Stop. File downloads from the CDN are left
+// to finish (they were already exported), within their own time limit.
 async function apiFetch(url, init = {}, { label = 'Request', timeout = REQUEST_TIMEOUT_MS, retries = MAX_RETRIES, auth = true, mixamo = true } = {}) {
-  let lastErr;
+  let lastErr, renewed = false;
+  const stopSignal = mixamo ? run.signal : null;
   for (let attempt = 1; attempt <= retries; attempt++) {
-    if (mixamo) await pace.wait();
+    if (stopSignal?.aborted) throw new AbortedError();
+    if (mixamo) await pace.wait(stopSignal);
+    const tokenUsed = run.token;
+    const headers = (auth && mixamo && tokenUsed) ? { ...(init.headers || {}), Authorization: `Bearer ${tokenUsed}` } : init.headers;
+    const signals = [AbortSignal.timeout(timeout)];
+    if (stopSignal) signals.push(stopSignal);
     let res;
     try {
-      res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeout) });
+      res = await fetch(url, { ...init, headers, signal: AbortSignal.any(signals) });
     } catch (err) {
+      if (stopSignal?.aborted) throw new AbortedError();
       lastErr = new Error(`${label}: ${err.name === 'TimeoutError' ? 'timeout' : err.message}`);
-      await sleep(attempt * 1500);
+      await sleep(attempt * 1500, stopSignal);
       continue;
     }
-    if (auth && (res.status === 401 || res.status === 403)) throw new FatalError(AUTH_MSG);
+    if (auth && (res.status === 401 || res.status === 403)) {
+      try { await res.arrayBuffer(); } catch { /* drain */ }
+      // Another call already got a new login: just try again with it
+      if (run.token && run.token !== tokenUsed) { attempt--; continue; }
+      if (renewed) throw new FatalError(AUTH_MSG);
+      const fresh = await renewLogin();
+      if (stopSignal?.aborted) throw new AbortedError();
+      if (!fresh) throw new FatalError(AUTH_MSG);
+      renewed = true; attempt--; continue;
+    }
     if (res.status === 429 || res.status >= 500) {
       lastErr = new HttpError(label, res.status);
       const retryAfter = parseInt(res.headers.get('retry-after') || '', 10);
-      const waitMs = Number.isFinite(retryAfter) ? retryAfter * 1000 : attempt * 3000;
+      const waitMs = Math.min(Number.isFinite(retryAfter) ? retryAfter * 1000 : attempt * 3000, MAX_RETRY_AFTER_MS);
       try { await res.arrayBuffer(); } catch { /* drain */ }
       if (res.status === 429 && mixamo) pace.slowDown(waitMs);
-      else await sleep(waitMs);
+      else await sleep(waitMs, stopSignal);
       continue;
     }
     if (mixamo && res.ok) pace.ok();
@@ -302,29 +381,83 @@ async function exportAnim(bearer, characterId, gmsHashArray, productName) {
   }, { label: 'Export failed' });
 }
 
-async function monitor(bearer, characterId, abortSignal) {
+async function monitorStatus(bearer, characterId) {
   const url = `${API_BASE}/characters/${encodeURIComponent(characterId)}/monitor`;
+  const res = await apiFetch(url, { headers: makeHeaders(bearer) }, { label: 'Monitor' });
+  if (!res.ok && res.status !== 202) throw new HttpError('Monitor', res.status);
+  return res.json();
+}
+
+// The link of the last finished export. Mixamo's monitor reports the latest
+// job of the character, so the same link again means our export isn't done yet.
+let lastJobResult = null;
+let exportTimedOut = false;
+
+async function monitor(bearer, characterId) {
   const started = Date.now();
   await sleep(POLL_FIRST_MS);
   while (Date.now() - started < MAX_POLL_MS) {
-    if (abortSignal?.aborted) throw new Error('Aborted');
-    const res = await apiFetch(url, { headers: makeHeaders(bearer) }, { label: 'Monitor' });
-    if (!res.ok && res.status !== 202) throw new HttpError('Monitor', res.status);
-    const data = await res.json();
-    if (data.status === 'completed') return data.job_result;
+    const data = await monitorStatus(bearer, characterId);
+    // The previous job's link right after a new export means ours hasn't
+    // registered yet. If it is still the answer after 15 s, take it anyway.
+    if (data.status === 'completed' && data.job_result &&
+        (data.job_result !== lastJobResult || Date.now() - started > 15000)) {
+      lastJobResult = data.job_result;
+      return data.job_result;
+    }
     if (data.status === 'failed') throw new Error(`Export job failed: ${data.message || 'unknown reason'}`);
     await sleep(POLL_INTERVAL_MS);
   }
+  exportTimedOut = true;
   throw new Error('Export job timeout');
+}
+
+// After an export timed out, let Mixamo finish (or drop) it before the next
+// one, so its result is never saved under the next animation's name.
+async function waitForIdle(bearer, characterId) {
+  const started = Date.now();
+  while (Date.now() - started < 60000) {
+    const data = await monitorStatus(bearer, characterId);
+    if (data.status === 'completed') { if (data.job_result) lastJobResult = data.job_result; return; }
+    if (data.status === 'failed' || !data.status) return;
+    await sleep(1000);
+  }
 }
 
 // Write to a temp file then rename, so an interrupted download never leaves a
 // truncated .fbx that the "already exists" check would treat as complete.
 async function writeFileAtomic(filepath, buf) {
-  ensureDir(path.dirname(filepath));
+  const dir = path.dirname(filepath);
+  ensureDir(dir);
   const tmp = filepath + '.part';
-  await fsp.writeFile(tmp, buf);
-  await fsp.rename(tmp, filepath);
+  try {
+    await fsp.writeFile(tmp, buf);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    madeDirs.delete(dir); ensureDir(dir);   // the folder was removed while the app ran
+    await fsp.writeFile(tmp, buf);
+  }
+  for (let i = 0; ; i++) {
+    try { await fsp.rename(tmp, filepath); return; } catch (err) {
+      if (i >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) throw err;
+      await sleep(200 * (i + 1), null);   // antivirus may be checking the new file
+    }
+  }
+}
+
+// Leftover pieces of downloads that were cut off (power loss, crash).
+function removePartFiles(dirs) {
+  let removed = 0;
+  const walk = (dir) => {
+    let items; try { items = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const it of items) {
+      const f = path.join(dir, it.name);
+      if (it.isDirectory()) walk(f);
+      else if (it.name.endsWith('.fbx.part') || it.name.endsWith('.gif.part')) { try { fs.unlinkSync(f); removed++; } catch { /* in use */ } }
+    }
+  };
+  dirs.forEach(walk);
+  return removed;
 }
 
 async function downloadFile(url, filepath) {
@@ -338,14 +471,15 @@ async function downloadFile(url, filepath) {
 
 // Start one export and wait for Mixamo's file link. Only one runs at a time.
 let lastExportAt = 0;
-async function exportToUrl(bearer, characterId, gms, productName, abortSignal) {
+async function exportToUrl(bearer, characterId, gms, productName) {
   if (!gms) throw new Error('No gms_hash in product details');
+  if (exportTimedOut) { exportTimedOut = false; await waitForIdle(bearer, characterId); }
   const gap = Math.max(MIN_EXPORT_GAP_MS, pace.gapMs) - (Date.now() - lastExportAt);
   if (gap > 0) await sleep(gap);
   lastExportAt = Date.now();
   const pvals = Array.isArray(gms.params) ? gms.params.map(p => p[1]).join(',') : gms.params;
   await exportAnim(bearer, characterId, [{ ...gms, params: pvals }], productName);
-  return monitor(bearer, characterId, abortSignal);
+  return monitor(bearer, characterId);
 }
 
 // ── GIF download (failure doesn't stop the FBX) ──────────────────────
@@ -435,18 +569,59 @@ function clearCache() {
 
 // ── Live Library ─────────────────────────────────────────────────────
 
-function loadLibrary(libraryFile) {
+function parseLibrary(text) {
+  const data = JSON.parse(text);
+  // Support both old array format and new object format
+  if (Array.isArray(data.animations)) {
+    const obj = {};
+    data.animations.forEach(e => { if (e && e.id) obj[e.id] = e; });
+    return obj;
+  }
+  if (data.animations && typeof data.animations === 'object') return data.animations;
+  throw new Error('no "animations" list');
+}
+
+// strict: a library that can't be read is never silently replaced by an empty
+// one. The backup from the last run is used instead, or the run stops.
+function loadLibrary(libraryFile, { strict = false, onProgress } = {}) {
+  if (!fs.existsSync(libraryFile)) return {};
   try {
-    if (!fs.existsSync(libraryFile)) return {};
-    const data = JSON.parse(fs.readFileSync(libraryFile, 'utf8'));
-    // Support both old array format and new object format
-    if (Array.isArray(data.animations)) {
-      const obj = {};
-      data.animations.forEach(e => { if (e.id) obj[e.id] = e; });
-      return obj;
+    return parseLibrary(fs.readFileSync(libraryFile, 'utf8'));
+  } catch (err) {
+    if (!strict) return {};
+    const bak = libraryFile + '.bak';
+    let restored = null;
+    try { if (fs.existsSync(bak)) restored = parseLibrary(fs.readFileSync(bak, 'utf8')); } catch { /* bad too */ }
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const damaged = libraryFile.replace(/\.json$/, `.damaged-${stamp}.json`);
+    if (restored) {
+      fs.renameSync(libraryFile, damaged);
+      const msg = `${path.basename(libraryFile)} could not be read (${err.message}). It was kept as ${path.basename(damaged)} and the backup from the last run is used instead.`;
+      writeLog('LIBRARY: ' + msg);
+      onProgress?.({ type: 'log', message: msg });
+      return restored;
     }
-    return data.animations || {};
-  } catch { return {}; }
+    throw new FatalError(`${path.basename(libraryFile)} in your animations folder could not be read (${err.message}). Nothing was changed. Move that file somewhere else and start again: animations already on disk are still found and skipped.`);
+  }
+}
+
+// One rolling backup of the library, made at the start of each run.
+function backupLibrary(libraryFile) {
+  try {
+    if (!fs.existsSync(libraryFile)) return;
+    parseLibrary(fs.readFileSync(libraryFile, 'utf8'));  // only back up a good file
+    fs.copyFileSync(libraryFile, libraryFile + '.bak');
+  } catch (err) { writeLog(`LIBRARY BACKUP ERR: ${err.message}`); }
+}
+
+// Antivirus, search indexing and sync tools can hold the file for a moment on Windows.
+function renameWithRetry(from, to) {
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(from, to); return; } catch (err) {
+      if (i >= 8 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150 * (i + 1));
+    }
+  }
 }
 
 function libraryJson(entries) {
@@ -474,13 +649,14 @@ function saveLibrary(entries, libraryFile) {
   try {
     const tmp = libraryFile + '.tmp';
     fs.writeFileSync(tmp, libraryJson(entries), 'utf8');
-    fs.renameSync(tmp, libraryFile);
-  } catch (err) { writeLog(`LIBRARY SAVE ERR: ${err.message}`); }
+    renameWithRetry(tmp, libraryFile);
+    return true;
+  } catch (err) { writeLog(`LIBRARY SAVE ERR: ${err.message}`); return false; }
 }
 
 // Saves at most every few seconds while a run is going.
-function createLibrarySaver(entries, libraryFile) {
-  let dirty = false, last = Date.now();
+function createLibrarySaver(entries, libraryFile, onProgress) {
+  let dirty = false, last = Date.now(), warned = false;
   return {
     touch() {
       dirty = true;
@@ -488,8 +664,13 @@ function createLibrarySaver(entries, libraryFile) {
     },
     flush() {
       if (!dirty) return;
-      saveLibrary(entries, libraryFile);
-      dirty = false; last = Date.now();
+      const ok = saveLibrary(entries, libraryFile);
+      if (!ok && !warned) {
+        warned = true;
+        onProgress?.({ type: 'log', level: 'warn', message: `Could not save ${path.basename(libraryFile)} just now (another program may be using it). The app keeps trying.` });
+      }
+      if (ok) { dirty = false; warned = false; }
+      last = Date.now();
     },
   };
 }
@@ -724,10 +905,12 @@ function buildPackMap(allAnims) {
 
 // ── Auto-reorganize flat folder ───────────────────────────────────────
 
-function autoReorganize(outputDir, packMap, onProgress, rigDir) {
+function autoReorganize(outputDir, packMap, onProgress, rigDir, regularSet) {
   if (!fs.existsSync(outputDir)) return;
   const targetDir = rigDir || outputDir;
-  const files     = fs.readdirSync(outputDir).filter(f => f.endsWith('.fbx'));
+  // Only loose files with the name of a Mixamo animation: anything else
+  // (your own models, exports from other tools) is left alone.
+  const files     = fs.readdirSync(outputDir).filter(f => f.toLowerCase().endsWith('.fbx') && (packMap[f] || regularSet?.has(f)));
   const animDir   = path.join(targetDir, 'Animations');
   let movedPacks = 0, movedAnims = 0;
 
@@ -740,18 +923,18 @@ function autoReorganize(outputDir, packMap, onProgress, rigDir) {
       const toDir  = path.join(targetDir, '_Packs', packName);
       const toPath = path.join(toDir, file);
       try {
+        if (fs.existsSync(toPath)) continue;   // never delete or replace: leave the loose copy where it is
         if (!fs.existsSync(toDir)) fs.mkdirSync(toDir, { recursive: true });
-        if (fs.existsSync(toPath)) fs.unlinkSync(fromPath);
-        else fs.renameSync(fromPath, toPath);
+        fs.renameSync(fromPath, toPath);
         movedPacks++;
       } catch (err) { writeLog(`REORGANIZE ERR (pack): "${file}" — ${err.message}`); }
     } else {
       // Move regular animation to {rigDir}/Animations/
       const toPath = path.join(animDir, file);
       try {
+        if (fs.existsSync(toPath)) continue;
         if (!fs.existsSync(animDir)) fs.mkdirSync(animDir, { recursive: true });
-        if (fs.existsSync(toPath)) fs.unlinkSync(fromPath);
-        else fs.renameSync(fromPath, toPath);
+        fs.renameSync(fromPath, toPath);
         movedAnims++;
       } catch (err) { writeLog(`REORGANIZE ERR (anim): "${file}" — ${err.message}`); }
     }
@@ -778,6 +961,14 @@ function migrateToRigFolders(outputDir, onProgress) {
   const oldLibFile  = path.join(outputDir, 'animation-library.json');
   const newLibFile  = getLibraryFile(outputDir, LEGACY_BONES);
   let migrated = false;
+
+  // Only a folder made by Mixamo Downloader 1.0 (one animation-library.json, no
+  // rig folders yet). An "Animations" folder alone is not enough: it may be the
+  // folder above your real library.
+  if (!fs.existsSync(oldLibFile)) return;
+  const names = fs.readdirSync(outputDir);
+  if (names.some(n => /^rig_\d+$/.test(n) || /^animation-library-\d+\.json$/.test(n))) return;
+  if (fs.existsSync(oldAnimDir) && fs.readdirSync(oldAnimDir).some(n => /^rig_\d+$/.test(n) || /^animation-library/.test(n))) return;
 
   if (fs.existsSync(oldAnimDir) && !fs.existsSync(newAnimDir)) {
     try {
@@ -838,7 +1029,10 @@ function resolveStandalone(ctx, anim) {
   const entry   = libraryEntries[anim.id];
   const libFbx  = toPosix(entry?.fbx_file);
   const libGif  = toPosix(entry?.gif_file);
-  const exists  = r => !!r && fs.existsSync(absOf(outputDir, r));
+  // A file another animation's library entry points to is never taken as this one's
+  const claims  = ctx.claims || (ctx.claims = claimMap(libraryEntries));
+  const mine    = r => { const c = claims.get(r.toLowerCase()); return !c || c === anim.id; };
+  const exists  = r => !!r && mine(r) && fs.existsSync(absOf(outputDir, r));
 
   const out = { baseName, category: parts.join('/'), fbxRel: target.fbx, gifRel: target.gif,
     fbxExists: false, gifExists: false, movedFbx: false, movedGif: false };
@@ -872,9 +1066,20 @@ function resolveStandalone(ctx, anim) {
   return out;
 }
 
+// lower-case relative path -> id of the library entry that owns it
+function claimMap(libraryEntries) {
+  const m = new Map();
+  for (const e of Object.values(libraryEntries || {})) {
+    if (!e || !e.id) continue;
+    for (const f of [e.fbx_file, e.gif_file]) if (f) m.set(toPosix(f).toLowerCase(), e.id);
+  }
+  return m;
+}
+
 function moveInto(outputDir, fromRel, toRel) {
   try {
     const to = absOf(outputDir, toRel);
+    if (fs.existsSync(to)) return false;   // never replace a file that is already there
     ensureDir(path.dirname(to));
     fs.renameSync(absOf(outputDir, fromRel), to);
     return true;
@@ -896,16 +1101,32 @@ function standaloneEntry(anim, r, rigBones, characterId, extra = {}) {
   };
 }
 
+// File names for a pack's motions, unique inside the pack (Windows ignores
+// case, so "Idle" and "idle" would be the same file).
+function packMotionNames(motions) {
+  const taken = new Set();
+  return (motions || []).map(m => {
+    const base = sanitize(m.name);
+    let name = base, n = 1;
+    while (taken.has(name.toLowerCase())) name = `${base} ${++n}`;
+    taken.add(name.toLowerCase());
+    return name;
+  });
+}
+// Pack motions share their product id with the standalone animation, so they
+// get an id of their own in the library: "<pack id>_<file name>".
+const packEntryId = (packId, fileBase) => `${packId}_${fileBase}`;
+
 // A pack whose files and library entries are all there needs no network call.
 function packComplete(ctx, anim) {
   if (!Array.isArray(anim.motions) || anim.motions.length === 0) return false;
   const label = sanitize(anim.name);
-  for (const m of anim.motions) {
-    const id = m.product_id || `${anim.id}_${sanitize(m.name)}`;
-    const e  = ctx.libraryEntries[id];
+  const names = packMotionNames(anim.motions);
+  for (let i = 0; i < anim.motions.length; i++) {
+    const e  = ctx.libraryEntries[packEntryId(anim.id, names[i])];
     if (!e || !e.fbx_downloaded) return false;
-    const fbx = rel(`rig_${ctx.rigBones}`, '_Packs', label, sanitize(m.name) + '.fbx');
-    const gif = rel('_GIF', '_Packs', label, sanitize(m.name) + '.gif');
+    const fbx = rel(`rig_${ctx.rigBones}`, '_Packs', label, names[i] + '.fbx');
+    const gif = rel('_GIF', '_Packs', label, names[i] + '.gif');
     if (!fs.existsSync(absOf(ctx.outputDir, fbx)) || !fs.existsSync(absOf(ctx.outputDir, gif))) return false;
   }
   return true;
@@ -950,17 +1171,22 @@ async function downloadPack(ctx, anim, index) {
       return packThumbGif;
     }
 
-    for (const motion of details.motions) {
+    const fileBases = packMotionNames(details.motions);
+    for (let mi = 0; mi < details.motions.length; mi++) {
       if (abortSignal?.aborted) break;
       pool.throwIfFatal();
+      const motion     = details.motions[mi];
       const motionName = motion.name;
-      const filename   = sanitize(motionName) + '.fbx';
-      const gifName    = sanitize(motionName) + '.gif';
+      const filename   = fileBases[mi] + '.fbx';
+      const gifName    = fileBases[mi] + '.gif';
       const fbxPath    = path.join(packFbxDir, filename);
       const gifPath    = path.join(packGifDir, gifName);
-      const entryId    = motion.product_id || `${anim.id}_${sanitize(motionName)}`;
+      const entryId    = packEntryId(anim.id, fileBases[mi]);
+      // Older versions keyed pack motions by product id, over the standalone entry
+      const legacy = motion.product_id && libraryEntries[motion.product_id];
+      if (legacy && legacy.pack === (product.name || anim.name)) delete libraryEntries[motion.product_id];
       const entryBase  = {
-        id: entryId, motion_id: motion.motion_id || null, source: 'mixamo', type: 'Motion',
+        id: entryId, product_id: motion.product_id || null, motion_id: motion.motion_id || null, source: 'mixamo', type: 'Motion',
         name: motionName, description: motionName, character_type: anim.character_type || 'human',
         pack: packName, pack_description: anim.description || null,
         fbx_file: rel(`rig_${rigBones}`, '_Packs', packLabel, filename),
@@ -975,6 +1201,7 @@ async function downloadPack(ctx, anim, index) {
       }
 
       if (fs.existsSync(fbxPath)) {
+        succeeded(ctx, entryId);
         stats.exists++;
         onProgress?.({ type: 'exists', index, total, name: `${packLabel}/${filename}` });
         const gifThere = fs.existsSync(gifPath);
@@ -992,7 +1219,7 @@ async function downloadPack(ctx, anim, index) {
 
       try {
         onProgress?.({ type: 'exporting', index, total, name: `${motionName} (${packLabel})` });
-        const url = await exportToUrl(bearer, characterId, motion.gms_hash, motionName, abortSignal);
+        const url = await exportToUrl(bearer, characterId, motion.gms_hash, motionName);
         await pool.add(async () => {
           try {
             const bytes = await downloadFile(url, fbxPath);
@@ -1002,16 +1229,18 @@ async function downloadPack(ctx, anim, index) {
             writeLog(`OK [${index}/${total}] pack_motion ${(bytes / 1024 / 1024).toFixed(2)}MB "_Packs/${packLabel}/${filename}"`);
             onProgress?.({ type: 'done', index, total, name: `${packLabel}/${filename}`, bytes });
             upsertLibraryEntry(libraryEntries, { ...entryBase, fbx_downloaded: true, gif_downloaded: gifOk, rig_bones: rigBones, character_id: characterId });
+            succeeded(ctx, entryId);
             ctx.saver.touch();
           } catch (err) {
-            failItem(ctx, index, motionName, err);
+            failItem(ctx, index, `${packLabel}/${motionName}`, err, { key: entryId, anim });
           }
         });
       } catch (err) {
-        if (err instanceof FatalError) throw err;
-        failItem(ctx, index, motionName, err);
+        if (err instanceof FatalError || isAbort(err)) throw err;
+        failItem(ctx, index, `${packLabel}/${motionName}`, err, { key: entryId, anim });
       }
     }
+    if (!abortSignal?.aborted) succeeded(ctx, anim.id);
   } else if (details.gms_hash) {
     // Not really a pack: treat it as a single animation
     await downloadStandalone(ctx, { ...anim, type: 'Motion' }, index, details);
@@ -1020,11 +1249,21 @@ async function downloadPack(ctx, anim, index) {
   }
 }
 
-function failItem(ctx, index, name, err) {
-  ctx.stats.failed++;
+// key: library id of the file that failed; anim/index: what to try again
+function failItem(ctx, index, name, err, { key, anim } = {}) {
+  if (isAbort(err) || ctx.abortSignal?.aborted) return;   // stopping is not an error
+  if (err instanceof FatalError) throw err;
+  ctx.failedKeys.add(key || name);
+  ctx.failedNames.set(key || name, `${name}: ${err.message}`);
+  ctx.stats.failed = ctx.failedKeys.size;
+  if (anim && !ctx.retry.has(anim.id)) ctx.retry.set(anim.id, { anim, index });
   writeLog(`ERR [${index}/${ctx.total}] "${name}": ${err.message}`);
-  ctx.onProgress?.({ type: 'error', index, total: ctx.total, name, error: err.message });
+  ctx.onProgress?.({ type: 'error', index, total: ctx.total, name, error: err.message, retrying: !ctx.retryRound });
   ctx.health.fail(err); // may throw FatalError, which stops the run
+}
+
+function succeeded(ctx, key) {
+  if (ctx.failedKeys.delete(key)) { ctx.failedNames.delete(key); ctx.stats.failed = ctx.failedKeys.size; }
 }
 
 // ── One standalone animation: export now, download in the background ──
@@ -1034,6 +1273,7 @@ async function downloadStandalone(ctx, anim, index, knownDetails) {
   const r    = ctx.plan.get(anim.id) || resolveStandalone(ctx, anim);
   const name = anim.description || anim.name || anim.id;
   if (r.fbxExists) {
+    succeeded(ctx, anim.id);
     stats.exists++;
     onProgress?.({ type: 'exists', index, total, name: r.fbxRel });
     upsertLibraryEntry(libraryEntries, standaloneEntry(anim, r, rigBones, characterId, { fbx_downloaded: true, gif_downloaded: r.gifExists }));
@@ -1043,7 +1283,7 @@ async function downloadStandalone(ctx, anim, index, knownDetails) {
   onProgress?.({ type: 'exporting', index, total, name });
 
   const details = knownDetails || (await ctx.productFor(anim.id))?.details;
-  const url = await exportToUrl(bearer, characterId, details?.gms_hash, name, abortSignal);
+  const url = await exportToUrl(bearer, characterId, details?.gms_hash, name);
 
   await pool.add(async () => {
     try {
@@ -1055,11 +1295,26 @@ async function downloadStandalone(ctx, anim, index, knownDetails) {
       onProgress?.({ type: 'done', index, total, name: r.fbxRel.split('/').slice(2).join('/'), bytes });
       upsertLibraryEntry(libraryEntries, standaloneEntry(anim, r, rigBones, characterId,
         { fbx_downloaded: true, gif_downloaded: gifOk, rig_bones: rigBones, character_id: characterId }));
+      succeeded(ctx, anim.id);
       ctx.saver.touch();
     } catch (err) {
-      failItem(ctx, index, name, err);
+      failItem(ctx, index, name, err, { key: anim.id, anim });
     }
   });
+}
+
+// Runs one queue item. Returns false when the run is stopping.
+async function runItem(ctx, anim, index) {
+  try {
+    if (anim.type === 'MotionPack') await downloadPack(ctx, anim, index);
+    else await downloadStandalone(ctx, anim, index);
+  } catch (err) {
+    if (err instanceof FatalError) throw err;
+    if (isAbort(err) || ctx.abortSignal?.aborted) return false;
+    failItem(ctx, index, anim.description || anim.name || anim.id, err, { key: anim.id, anim });
+    try { await sleep(1000); } catch { return false; }
+  }
+  return true;
 }
 
 // ── Main download run ────────────────────────────────────────────────
@@ -1076,14 +1331,20 @@ async function downloadStandalone(ctx, anim, index, knownDetails) {
  * @param {boolean} opts.forceRefresh
  * @param {number} [opts.rigBones]        65 = with fingers, 25 = no fingers, ...
  */
-async function downloadAll({ bearer, characterId, outputDir, abortSignal, onProgress, forceRefresh, rigBones, sortIntoFolders = true }) {
+async function downloadAll({ bearer, characterId, outputDir, abortSignal, onProgress, forceRefresh, rigBones, sortIntoFolders = true, renewLogin: renew }) {
   rigBones = parseInt(rigBones, 10) || 65;
   if (!outputDir) throw new Error('No output folder selected.');
   outputDir = path.resolve(outputDir);
+  const below = libraryFolderBelow(outputDir);
+  if (below) throw new FatalError(wrongFolderMessage(outputDir, below));
   madeDirs.clear();
   pace.reset();
   pace.onSlow = (ms) => onProgress?.({ type: 'log', message: `Mixamo asked to slow down. Waiting ${Math.ceil(ms / 1000)} s, then continuing more slowly.` });
+  startRun({ bearer, abortSignal, renewLogin: renew });
   characterId = await resolveCharacterId(bearer, characterId, onProgress);
+  // Remember the character's last finished export, so it is never taken for ours
+  lastJobResult = null; exportTimedOut = false;
+  try { const m = await monitorStatus(bearer, characterId); if (m?.job_result) lastJobResult = m.job_result; } catch (err) { if (err instanceof FatalError) throw err; }
   writeLog(`RUN START character=${characterId} rig=${rigBones} sort=${sortIntoFolders} out="${outputDir}"`);
   const rigDir      = getRigDir(outputDir, rigBones);
   const gifDir      = path.join(outputDir, '_GIF');
@@ -1112,11 +1373,14 @@ async function downloadAll({ bearer, characterId, outputDir, abortSignal, onProg
 
   migrateToRigFolders(outputDir, onProgress);
   ensureDir(outputDir); ensureDir(rigDir); ensureDir(path.join(rigDir, 'Animations')); ensureDir(gifDir);
+  const parts = removePartFiles([rigDir, gifDir]);
+  if (parts) onProgress?.({ type: 'log', message: `Removed ${parts} unfinished download pieces from an earlier run.` });
 
-  const { packMap } = buildPackMap(allAnims);
-  autoReorganize(outputDir, packMap, onProgress, rigDir);
+  const { packMap, regularSet } = buildPackMap(allAnims);
+  autoReorganize(outputDir, packMap, onProgress, rigDir, regularSet);
 
-  const libraryEntries = loadLibrary(libraryFile);
+  const libraryEntries = loadLibrary(libraryFile, { strict: true, onProgress });
+  backupLibrary(libraryFile);
   const merged = mergeKnownAnims(allAnims, libraryEntries);
   allAnims = merged.anims;
   onProgress?.({ type: 'log', message: `Animation list: ${allAnims.length} items (removed ${merged.removed} repeats, added ${merged.added} from your library).` });
@@ -1129,11 +1393,15 @@ async function downloadAll({ bearer, characterId, outputDir, abortSignal, onProg
   const ctx = {
     bearer, characterId, outputDir, rigBones, rigDir, gifDir, sortIntoFolders, packMap,
     libraryEntries, onProgress, abortSignal, stats, total, thumbById,
-    standaloneNames: buildStandaloneNames(allAnims),
+    standaloneNames: buildStandaloneNames(allAnims, libraryEntries),
     health: createHealth(characterId),
     pool: createPool(DOWNLOAD_WORKERS),
-    saver: createLibrarySaver(libraryEntries, libraryFile),
+    saver: createLibrarySaver(libraryEntries, libraryFile, onProgress),
     plan: new Map(),
+    failedKeys: new Set(),   // what failed and hasn't worked since
+    failedNames: new Map(),
+    retry: new Map(),        // anim id -> { anim, index } to try once more at the end
+    retryRound: false,
   };
 
   // Product details, fetched a little ahead of the export that needs them
@@ -1210,20 +1478,30 @@ async function downloadAll({ bearer, characterId, outputDir, abortSignal, onProg
         prefetch(queue[k].anim.id); n++;
       }
 
-      try {
-        if (anim.type === 'MotionPack') await downloadPack(ctx, anim, index);
-        else await downloadStandalone(ctx, anim, index);
-      } catch (err) {
-        if (err instanceof FatalError) throw err;
-        if (abortSignal?.aborted) break;
-        failItem(ctx, index, anim.description || anim.name || anim.id, err);
-        await sleep(1000);
-      }
+      if (!(await runItem(ctx, anim, index))) break;
       onProgress?.({ type: 'statsUpdate', stats: { ...stats }, queueDone: q + 1, queueTotal: queue.length });
     }
 
     await ctx.pool.drain();
     ctx.pool.throwIfFatal();
+
+    // ── Pass 3: one more try for what failed (Mixamo hiccups are common) ──
+    if (ctx.retry.size && !abortSignal?.aborted) {
+      const again = [...ctx.retry.values()];
+      ctx.retry.clear();
+      ctx.retryRound = true;
+      onProgress?.({ type: 'phase', phase: 'retrying', total: again.length });
+      onProgress?.({ type: 'log', message: `Trying the ${again.length} item${again.length === 1 ? '' : 's'} that failed once more...` });
+      for (let q = 0; q < again.length; q++) {
+        if (abortSignal?.aborted) { onProgress?.({ type: 'aborted' }); break; }
+        ctx.pool.throwIfFatal();
+        ctx.plan.delete(again[q].anim.id);   // look at the disk again
+        if (!(await runItem(ctx, again[q].anim, again[q].index))) break;
+        onProgress?.({ type: 'statsUpdate', stats: { ...stats }, queueDone: q + 1, queueTotal: again.length });
+      }
+      await ctx.pool.drain();
+      ctx.pool.throwIfFatal();
+    }
   } catch (err) {
     writeLog(`FATAL: ${err.message}`);
     await ctx.pool.drain().catch(() => {});
@@ -1239,7 +1517,8 @@ async function downloadAll({ bearer, characterId, outputDir, abortSignal, onProg
   }
 
   writeLog(`RUN END downloaded=${stats.downloaded} sorted=${stats.sorted} exists=${stats.exists} failed=${stats.failed}`);
-  return stats;
+  for (const line of ctx.failedNames.values()) writeLog(`STILL FAILED: ${line}`);
+  return { ...stats, failedItems: [...ctx.failedNames.values()] };
 }
 
 // ── Download / fix all GIF previews ──────────────────────────────────
@@ -1247,11 +1526,15 @@ async function downloadAll({ bearer, characterId, outputDir, abortSignal, onProg
 // next to their FBX). Pack GIFs are re-downloaded with each animation's own
 // preview, which is what "fix" means for packs.
 
-async function downloadAllGifs({ bearer, characterId, outputDir, abortSignal, onProgress, rigBones, sortIntoFolders = true }) {
+async function downloadAllGifs({ bearer, characterId, outputDir, abortSignal, onProgress, rigBones, sortIntoFolders = true, renewLogin: renew }) {
   rigBones = parseInt(rigBones, 10) || 65;
   if (!outputDir) throw new Error('No output folder selected.');
   outputDir = path.resolve(outputDir);
+  const below = libraryFolderBelow(outputDir);
+  if (below) throw new FatalError(wrongFolderMessage(outputDir, below));
   madeDirs.clear();
+  pace.reset();
+  startRun({ bearer, abortSignal, renewLogin: renew });
   if (characterId && !UUID_RE.test(characterId.trim())) characterId = '';
   characterId = (characterId || '').trim() || (bearer ? await getPrimaryCharacterId(bearer) : null) || '';
   const gifDir = path.join(outputDir, '_GIF');
@@ -1263,7 +1546,7 @@ async function downloadAllGifs({ bearer, characterId, outputDir, abortSignal, on
   const libFiles = getAllLibraryFiles(outputDir);
   if (libFiles.length === 0) libFiles.push(getLibraryFile(outputDir, rigBones));
   const allLibraries = {};
-  for (const lf of libFiles) allLibraries[lf] = loadLibrary(lf);
+  for (const lf of libFiles) { allLibraries[lf] = loadLibrary(lf, { strict: true, onProgress }); backupLibrary(lf); }
   const libraryEntries = {};
   for (const entries of Object.values(allLibraries)) Object.assign(libraryEntries, entries);
   // Entries of the rig being shown, for working out where its files are
@@ -1302,13 +1585,18 @@ async function downloadAllGifs({ bearer, characterId, outputDir, abortSignal, on
   const pool = createPool(GIF_WORKERS);
 
   const ctx = { outputDir, rigBones, sortIntoFolders, libraryEntries: rigEntries,
-    standaloneNames: buildStandaloneNames(mergeKnownAnims(allAnims, libraryEntries).anims) };
+    standaloneNames: buildStandaloneNames(mergeKnownAnims(allAnims, rigEntries).anims, rigEntries) };
 
   for (let i = 0; i < regularAnims.length; i++) {
     if (abortSignal?.aborted) break;
     if (i % 200 === 0) await yieldToUi();
     const anim = regularAnims[i];
     const r = resolveStandalone(ctx, anim);
+    if (r.movedFbx) {   // the FBX was moved into its category folder: record where
+      for (const entries of Object.values(allLibraries)) if (entries[anim.id] && !entries[anim.id].pack) {
+        entries[anim.id].fbx_file = r.fbxRel; entries[anim.id].category = r.category || null;
+      }
+    }
     if (r.gifExists) {
       if (r.movedGif) updateGifInAllLibs(anim.id, true, r.gifRel, null);
       progress(r.baseName, false); continue;
@@ -1326,11 +1614,13 @@ async function downloadAllGifs({ bearer, characterId, outputDir, abortSignal, on
     const packGifDir = path.join(gifDir, '_Packs', packLabel);
     ensureDir(packGifDir);
 
-    for (const motion of pack.motions) {
+    const bases = packMotionNames(pack.motions);
+    for (let mi = 0; mi < pack.motions.length; mi++) {
       if (abortSignal?.aborted) break;
-      const baseName = sanitize(motion.name);
+      const motion   = pack.motions[mi];
+      const baseName = bases[mi];
       const gifPath  = path.join(packGifDir, baseName + '.gif');
-      const entryId  = motion.product_id || `${pack.id}_${baseName}`; // must match downloadPack ids
+      const entryId  = packEntryId(pack.id, baseName); // must match downloadPack ids
       await pool.add(async () => {
         let gifUrl = thumbCache[motion.product_id] || null;
         if (!gifUrl && motion.product_id && bearer && characterId) {
@@ -1355,7 +1645,7 @@ async function downloadAllGifs({ bearer, characterId, outputDir, abortSignal, on
 }
 
 module.exports = {
-  downloadAll, downloadAllGifs, configure, clearCache,
+  downloadAll, downloadAllGifs, configure, clearCache, setToken,
   sanitize, simplifyName, buildStandaloneNames, resolveStandalone, loadLibrary, saveLibrary,
   UUID_RE,
 };
