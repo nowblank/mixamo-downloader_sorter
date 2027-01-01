@@ -4,8 +4,16 @@
 //! UnderFusion's Mixamo Downloader, MIT license: <https://github.com/UnderFusion/mixamo-downloader>
 
 pub mod browser;
+pub mod categories;
+pub mod engine;
+pub mod library;
 pub mod names;
+mod order;
+pub mod sorter;
 pub mod stop;
+pub mod web;
+
+pub use order::compare;
 
 /// Mixamo's address.
 pub const SITE: &str = "https://www.mixamo.com";

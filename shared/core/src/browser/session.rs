@@ -18,6 +18,9 @@ const LOOK_EVERY: Duration = Duration::from_millis(1500);
 const QUIET_LIMIT: Duration = Duration::from_secs(30);
 const QUIET_NOBODY: Duration = Duration::from_secs(12);
 
+/// Says whether a login still works.
+pub type Check = Box<dyn Fn(&str) -> bool + Send>;
+
 pub enum Mode {
     /// A window the app is connected to. It sees the login by itself.
     Window,
@@ -25,7 +28,7 @@ pub enum Mode {
     /// and a quiet look afterwards reads the login from the same profile.
     Plain,
     /// No window: looks whether the profile is still logged in. The check says whether a token still works.
-    Quiet(Box<dyn Fn(&str) -> bool + Send>),
+    Quiet(Check),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,7 +133,7 @@ impl Session {
         Ok(())
     }
 
-    fn window(&self, quiet: Option<Box<dyn Fn(&str) -> bool + Send>>) -> Result<(), String> {
+    fn window(&self, quiet: Option<Check>) -> Result<(), String> {
         let more: &[&str] = if quiet.is_some() { &["--remote-debugging-pipe", "--headless=new"] } else { &["--remote-debugging-pipe", "--new-window"] };
         let args = self.arguments(more).map_err(|e| self.cant_start(&e))?;
         let piped = pipe::start_piped(&self.browser.program, &args).map_err(|e| self.cant_start(&e))?;
@@ -154,7 +157,7 @@ impl Session {
     }
 
     /// Follows the browser until it closes, the app says to finish, or a quiet look has its answer.
-    fn watch(&self, cdp: &mut Cdp, quiet: Option<Box<dyn Fn(&str) -> bool + Send>>) {
+    fn watch(&self, cdp: &mut Cdp, quiet: Option<Check>) {
         let (start, mut looked) = (Instant::now(), Instant::now());
         // Every open page, and the connection to it when it's one of Mixamo's.
         let mut pages: Vec<(String, Option<String>)> = vec![];

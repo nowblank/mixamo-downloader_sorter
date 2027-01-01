@@ -8,10 +8,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: never
 
@@ -40,4 +36,5 @@ jobs:
         run: |
           start=""
           if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q && sudo apt-get install -yq xvfb; start="xvfb-run -a"; fi
+          if [ "$RUNNER_OS" = Linux ]; then (timeout 15 $start /opt/microsoft/msedge/msedge --user-data-dir=/tmp/e1 --no-first-run about:blank 2>&1 | head -20; echo "ended ${PIPESTATUS[0]}"; ls -la /opt/microsoft/msedge | head -40; cat /usr/bin/microsoft-edge | head -60; ls /etc/apparmor.d | grep -iE 'edge|chrom') || true; fi
           $start cargo test -p mds-core --locked --test real_browsers -- --nocapture

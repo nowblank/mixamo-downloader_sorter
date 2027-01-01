@@ -134,6 +134,12 @@ impl Mixamo {
         format!("{:?}", self.state.counts.lock().unwrap())
     }
 
+    /// Lets an export that was stuck get ready after this time.
+    pub fn free_stuck(&self, after: Duration) {
+        self.faults().stuck = None;
+        self.state.jobs.lock().unwrap().values_mut().for_each(|j| j.ready = Instant::now() + after);
+    }
+
     /// Exports that were started while another one was still going. Real Mixamo can't do that.
     pub fn overlaps(&self) -> u64 {
         *self.state.overlaps.lock().unwrap()
@@ -197,7 +203,7 @@ fn respond(state: &State, site: &str, method: &str, path: &str, token: &str, bod
             }
             if let Some((every, seconds)) = faults.slow_down {
                 bump("calls");
-                if state.counts.lock().unwrap()["calls"] % every == 0 {
+                if state.counts.lock().unwrap()["calls"].is_multiple_of(every) {
                     bump("429");
                     return (10, 429, "application/json", b"{}".to_vec(), format!("Retry-After: {seconds}\r\n"));
                 }
@@ -266,7 +272,7 @@ fn respond(state: &State, site: &str, method: &str, path: &str, token: &str, bod
         if let Some(n) = state.faults.lock().unwrap().bad_files.get_mut(&name).filter(|n| **n > 0) {
             *n -= 1;
             bump("500");
-            return send(10, 500, json!({}));
+            return (10, 500, "application/json", b"{}".to_vec(), "Retry-After: 0\r\n".into());
         }
         return (d.file, 200, "application/octet-stream", fbx(&name), String::new());
     }
@@ -360,6 +366,26 @@ fn decode(s: &str) -> String {
 pub fn single(id: &str, name: &str, description: &str) -> Value {
     json!({ "id": id, "type": "Motion", "name": name, "description": description, "character_type": "human",
         "thumbnail": format!("GIFS/{id}.png"), "thumbnail_animated": format!("GIFS/{id}.gif") })
+}
+
+/// A pack in Mixamo's list, with the names of what is in it.
+pub fn pack(id: &str, name: &str, motions: &[&str]) -> Value {
+    let motions: Vec<Value> = motions.iter().map(|m| json!({ "name": m })).collect();
+    json!({ "id": id, "type": "MotionPack", "name": name, "description": "a, b", "thumbnail_animated": "GIFS/pack.gif", "motions": motions })
+}
+
+/// Every file below a folder, with forward slashes, in order.
+pub fn files_in(folder: &std::path::Path) -> Vec<String> {
+    fn walk(f: &std::path::Path, so_far: &str, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(f).unwrap().flatten() {
+            let path = format!("{so_far}{}", e.file_name().to_str().unwrap());
+            if e.path().is_dir() { walk(&e.path(), &format!("{path}/"), out) } else { out.push(path) }
+        }
+    }
+    let mut out = vec![];
+    walk(folder, "", &mut out);
+    out.sort();
+    out
 }
 
 /// The same made-up list as version 2.2's tests: single animations and packs.
