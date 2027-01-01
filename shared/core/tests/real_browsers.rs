@@ -24,7 +24,8 @@ fn page() -> String {
 }
 
 fn wait_for(events: &Receiver<Event>, what: &str, want: impl Fn(&Event) -> bool) -> Event {
-    let end = Instant::now() + Duration::from_secs(60);
+    // GitHub's machines can take more than a minute for the first start of Edge.
+    let end = Instant::now() + Duration::from_secs(180);
     loop {
         let e = events.recv_timeout(end.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("never saw: {what}"));
         println!("  {e:?}");

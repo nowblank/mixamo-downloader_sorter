@@ -13,8 +13,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const ANSWER: Duration = Duration::from_secs(10);
-/// A browser that starts for the first time can be busy for a while before it answers.
-const FIRST_ANSWER: Duration = Duration::from_secs(45);
+/// A browser that starts for the first time can be busy for a while before it answers. On a slow machine, Edge took 35 s.
+const FIRST_ANSWER: Duration = Duration::from_secs(120);
 const LOOK_EVERY: Duration = Duration::from_millis(1500);
 /// A quiet look gives up after this, or sooner when Mixamo's page is there but nobody is logged in.
 const QUIET_LIMIT: Duration = Duration::from_secs(30);
