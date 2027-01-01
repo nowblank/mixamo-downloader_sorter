@@ -1,0 +1,5 @@
+# The same Rust everywhere, so everyone gets the same program from the same code.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy"]

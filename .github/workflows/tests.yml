@@ -1,0 +1,43 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main, rust-app]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  browsers:
+    name: Login through real browsers on ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: Windows, machine: windows-latest }
+          - { system: Linux, machine: ubuntu-latest }
+          - { system: Mac, machine: macos-latest }
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get Rust
+        run: rustup toolchain install
+      - name: Build
+        run: cargo test -p mds-core --locked --no-run
+      - name: Log in with a made-up Mixamo page
+        shell: bash
+        env:
+          MDS_REAL_BROWSERS: 1
+        run: |
+          start=""
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q && sudo apt-get install -yq xvfb; start="xvfb-run -a"; fi
+          $start cargo test -p mds-core --locked --test real_browsers -- --nocapture

@@ -1,20 +1,11 @@
-node_modules/
+/target/
+/out/
 
-# Local tooling / private notes (not for public repo)
-
-# Output / runtime artifacts
+# What the app makes in an animations folder, in case one is put here
 Animations/
+rig_*/
+_GIF/
+animation-library*.json*
 animations-cache.json
-animation-library.json
-animation-library.csv
 LIBRARY_README.md
-download.log
-pack-debug.json
 *.log
-sort-preview.csv
-sort-errors.txt
-undo-sort-errors.txt
-animation-library-*.backup-*.json
-
-# Build output
-dist/
