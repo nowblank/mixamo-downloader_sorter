@@ -3,4 +3,3 @@
 *.ico binary
 *.png binary
 *.icns binary
-shared/core/tests/first-version/** -text

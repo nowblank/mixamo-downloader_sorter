@@ -1,0 +1,20 @@
+[package]
+name = "mds-mac"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Mixamo Downloader Sorter for Mac"
+
+[lib]
+path = "lib.rs"
+
+[[bin]]
+name = "MixamoDownloaderSorter-mac"
+path = "main.rs"
+
+[dependencies]
+mds-core.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mds-window.workspace = true

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>io.github.nowblank.mixamo-downloader-sorter</string>
+  <key>CFBundleName</key><string>Mixamo Downloader Sorter</string>
+  <key>CFBundleDisplayName</key><string>Mixamo Downloader Sorter</string>
+  <key>CFBundleExecutable</key><string>MixamoDownloaderSorter</string>
+  <key>CFBundleIconFile</key><string>icon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSDocumentsFolderUsageDescription</key><string>Your animations are saved in the folder you choose, which is in Documents unless you pick another one.</string>
+</dict>
+</plist>

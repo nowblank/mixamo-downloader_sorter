@@ -1,0 +1,20 @@
+[package]
+name = "mds-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Mixamo Downloader Sorter for Linux"
+
+[lib]
+path = "lib.rs"
+
+[[bin]]
+name = "MixamoDownloaderSorter-linux"
+path = "main.rs"
+
+[dependencies]
+mds-core.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+mds-window.workspace = true
