@@ -229,6 +229,8 @@ pub struct App {
     inbox: Receiver<Msg>,
 }
 
+pub const NO_BROWSER: &str = "No browser was found that can be used for the login. Install Chrome, Edge, Brave or Chromium, and open this app again.";
+
 impl App {
     pub fn new(system: System, site: String, logins: Box<dyn Logins>, shell: Arc<dyn Shell>, ctx: &egui::Context) -> App {
         crate::look::set_up(ctx);
@@ -415,7 +417,7 @@ impl App {
 
     fn open_browser(&mut self, way: Way) {
         let Some(browser) = self.browser() else {
-            self.login.problem = Some("No browser was found that can be used for the login. Install Chrome, Edge, Brave or Chromium, and open this app again.".into());
+            self.login.problem = Some(NO_BROWSER.into());
             return;
         };
         self.login.number += 1;

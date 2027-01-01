@@ -1,6 +1,6 @@
 //! Draws the window. A press is only noted here, and `App::press` does the rest.
 
-use crate::app::{App, CREDIT, Dialog, Filter, Kind, Login, PROBLEMS, PROJECT, Press, Tab, Tone, count};
+use crate::app::{App, CREDIT, Dialog, Filter, Kind, Login, NO_BROWSER, PROBLEMS, PROJECT, Press, Tab, Tone, count};
 use crate::login::Way;
 use crate::look::{self, ACCENT, BACK, BAD, GOOD, INK, LINE, Look, PANEL, PICKED, RAISED, SOFT, WARN, button, button_wide, choose, link, note, number, part, small, small_in, soft, title};
 use crate::settings::{RIGS, ZOOMS};
@@ -183,9 +183,10 @@ impl App {
             });
         }
         match state {
+            Login::Out if self.browsers.is_empty() => note(ui, WARN, |ui| small_in(ui, NO_BROWSER, INK)),
             Login::Out => {
                 small(ui, "Opens Mixamo in a browser window of its own. Log in there as usual, and the app sees it. Your password stays between you and Adobe.");
-                if button_wide(ui, &format!("Log in to Mixamo with {name}"), Look::Main, !self.browsers.is_empty(), wide).clicked() {
+                if button_wide(ui, &format!("Log in to Mixamo with {name}"), Look::Main, true, wide).clicked() {
                     presses.push(Press::LogIn(if self.settings.plain_login { Way::Plain } else { Way::Window }));
                 }
             }

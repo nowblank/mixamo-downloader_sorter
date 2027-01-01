@@ -120,10 +120,14 @@ impl Test {
     }
 
     fn open(&self, size: [f32; 2]) -> Screen {
+        self.open_with(size, vec![Browser::new("Chrome", "chrome"), Browser::new("Edge", "edge")])
+    }
+
+    fn open_with(&self, size: [f32; 2], browsers: Vec<Browser>) -> Screen {
         let system = System {
             data_dir: self.dir.path().join("app"),
             documents: self.dir.path().join("Documents"),
-            browsers: vec![Browser::new("Chrome", "chrome"), Browser::new("Edge", "edge")],
+            browsers,
             keep_awake: || Box::new(()),
         };
         let (site, browser, shell) = (self.mixamo.site.clone(), self.browser.clone(), self.shell.clone());
@@ -441,6 +445,14 @@ fn every_size_fits() {
     s.picture("d-about");
     s.press("UnderFusion's original");
     assert!(t.shell.did.lock().unwrap()[0].contains("UnderFusion"));
+}
+
+#[test]
+fn a_computer_without_a_fitting_browser_is_told() {
+    let t = Test::new(1, 0);
+    let s = t.open_with([1240.0, 820.0], vec![]);
+    assert_eq!(s.0.query_all_by_label_contains("No browser was found").count(), 1);
+    assert_eq!(s.0.query_all_by_label_contains("Log in to Mixamo with").count(), 0);
 }
 
 #[test]

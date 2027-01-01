@@ -43,7 +43,7 @@ There is nothing to install: unpack the file for your system and open the app.
 
 - **Windows:** Windows may warn about an unknown publisher, because the app isn't signed. Click **More info**, then **Run anyway**.
 - **Mac:** the first time, a Mac refuses an app that isn't signed by a paid Apple account. Open **System Settings > Privacy & Security** and press **Open Anyway**.
-- **Linux:** it needs a desktop with Vulkan graphics, or the package `mesa-vulkan-drivers`. Browsers from Flatpak can't be used for the login.
+- **Linux:** it needs a desktop with Vulkan graphics, or the package `mesa-vulkan-drivers`. Most desktops have everything else. If the app doesn't open, install `libxkbcommon-x11-0` too. Browsers from Flatpak can't be used for the login.
 
 To build it yourself, get [Rust](https://rustup.rs/) and run `cargo run --release -p mds-windows` (or `mds-linux`, `mds-mac`).
 

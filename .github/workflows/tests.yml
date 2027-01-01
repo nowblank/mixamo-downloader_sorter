@@ -36,10 +36,12 @@ jobs:
         run: rustup toolchain install
       - name: What the window and the browsers need on Linux
         if: matrix.system == 'Linux'
-        # Edge's own sandbox helper has lost the permission its installer gives it on GitHub's machine.
+        # Browsers need their sandbox to start. On GitHub's machine, Edge's own helper has lost the permission that its
+        # installer gives it, and Chromium was unpacked by hand, without the rule that Ubuntu's own package brings.
         run: |
           sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers xvfb
           sudo chmod 755 /opt/microsoft /opt/microsoft/msedge && sudo chmod 4755 /opt/microsoft/msedge/msedge-sandbox
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run every test
         run: cargo test --workspace --locked --no-fail-fast
       - name: Look for mistakes in the code
