@@ -19,7 +19,7 @@ env:
 
 jobs:
   tests:
-    name: Tests on ${{ matrix.system }}${{ matrix.kind }}
+    name: Tests on ${{ matrix.system }}
     strategy:
       fail-fast: false
       matrix:
@@ -27,7 +27,6 @@ jobs:
           - { system: Windows, machine: windows-latest }
           - { system: Linux, machine: ubuntu-latest }
           - { system: Mac, machine: macos-latest }
-          - { system: Mac, kind: " (Intel)", machine: macos-15-intel }
     runs-on: ${{ matrix.machine }}
     timeout-minutes: 60
     steps:
@@ -70,7 +69,24 @@ jobs:
           bash .github/try-program.sh target/debug/made-up-mixamo "try/Mixamo Downloader Sorter.app/Contents/MacOS/MixamoDownloaderSorter" "$PWD/seen"
       - uses: actions/upload-artifact@v4
         if: matrix.system == 'Mac'
-        with: { name: "mac${{ matrix.kind }}", path: out, retention-days: 14 }
+        with: { name: mac, path: out, retention-days: 14 }
+
+  intel-mac:
+    name: The finished Mac program on an Intel Mac
+    needs: tests
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get Rust
+        run: rustup toolchain install
+      - uses: actions/download-artifact@v4
+        with: { name: mac, path: out }
+      - name: A whole download with the finished program
+        run: |
+          cargo build --locked -p mds-testing --bins
+          mkdir try && ditto -x -k out/*.zip try
+          bash .github/try-program.sh target/debug/made-up-mixamo "try/Mixamo Downloader Sorter.app/Contents/MacOS/MixamoDownloaderSorter" "$PWD/seen"
 
   windows-build:
     name: Build the Windows program
