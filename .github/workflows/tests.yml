@@ -3,17 +3,23 @@ name: Tests
 on:
   pull_request:
   push:
-    branches: [main, rust-app]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer version of the same change stops the checks of the older one.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  browsers:
-    name: Login through real browsers on ${{ matrix.system }}
+  tests:
+    name: Tests on ${{ matrix.system }}
     strategy:
       fail-fast: false
       matrix:
@@ -22,19 +28,99 @@ jobs:
           - { system: Linux, machine: ubuntu-latest }
           - { system: Mac, machine: macos-latest }
     runs-on: ${{ matrix.machine }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Get Rust
         run: rustup toolchain install
-      - name: Build
-        run: cargo test -p mds-core --locked --no-run
-      - name: Log in with a made-up Mixamo page
+      - name: What the window and the browsers need on Linux
+        if: matrix.system == 'Linux'
+        # Edge's own sandbox helper has lost the permission its installer gives it on GitHub's machine.
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers xvfb
+          sudo chmod 755 /opt/microsoft /opt/microsoft/msedge && sudo chmod 4755 /opt/microsoft/msedge/msedge-sandbox
+      - name: Run every test
+        run: cargo test --workspace --locked --no-fail-fast
+      - name: Look for mistakes in the code
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: The window can really be drawn
+        shell: bash
+        # One at a time, as in real use. Starting many graphics systems at once crashes in Linux's own Vulkan loader.
+        run: MDS_PICTURES="$RUNNER_TEMP/pictures" cargo test -p mds-window --locked --test window -- --test-threads=1
+      - name: Log in through the real browsers of this machine
         shell: bash
         env:
           MDS_REAL_BROWSERS: 1
         run: |
-          start=""
-          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q && sudo apt-get install -yq xvfb; start="xvfb-run -a"; fi
-          if [ "$RUNNER_OS" = Linux ]; then (timeout 15 $start /opt/microsoft/msedge/msedge --user-data-dir=/tmp/e1 --no-first-run about:blank 2>&1 | head -20; echo "ended ${PIPESTATUS[0]}"; ls -la /opt/microsoft/msedge | head -40; cat /usr/bin/microsoft-edge | head -60; ls /etc/apparmor.d | grep -iE 'edge|chrom') || true; fi
+          start=""; if [ "$RUNNER_OS" = Linux ]; then start="xvfb-run -a"; fi
           $start cargo test -p mds-core --locked --test real_browsers -- --nocapture
+
+      # Macs are scarce at GitHub, so the same one also builds and tries the finished program.
+      - name: Build and pack the Mac program
+        if: matrix.system == 'Mac'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin && bash mac/package.sh
+      - name: A whole download with the finished Mac program
+        if: matrix.system == 'Mac'
+        run: |
+          cargo build --locked -p mds-testing --bins
+          mkdir try && ditto -x -k out/*.zip try
+          bash .github/try-program.sh target/debug/made-up-mixamo "try/Mixamo Downloader Sorter.app/Contents/MacOS/MixamoDownloaderSorter" "$PWD/seen"
+      - uses: actions/upload-artifact@v4
+        if: matrix.system == 'Mac'
+        with: { name: mac, path: out, retention-days: 14 }
+
+  windows:
+    name: The finished Windows program
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get Rust
+        run: rustup toolchain install
+      - name: Build and pack
+        run: .\windows\package.ps1
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: 'out/*.zip', retention-days: 14 }
+      - name: A whole download with the finished program
+        shell: bash
+        run: |
+          cargo build --locked -p mds-testing --bins
+          mkdir try && 7z x out/*.zip -otry > /dev/null
+          bash .github/try-program.sh target/debug/made-up-mixamo.exe "try/Mixamo Downloader Sorter/Mixamo Downloader Sorter.exe" "$PWD/seen"
+
+  linux-build:
+    name: Build the Linux program
+    # An older system, so that the program also runs on systems that aren't brand new.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get Rust
+        run: rustup toolchain install
+      - name: Build and pack
+        run: bash linux/package.sh && cargo build --locked -p mds-testing --bins && cp target/debug/made-up-mixamo .
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: out, retention-days: 14 }
+      - uses: actions/upload-artifact@v4
+        with: { name: made-up-mixamo, path: made-up-mixamo, retention-days: 1 }
+
+  linux:
+    name: The finished Linux program on ${{ matrix.machine }}
+    needs: linux-build
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-22.04, ubuntu-latest]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: linux, path: out }
+      - uses: actions/download-artifact@v4
+        with: { name: made-up-mixamo, path: server }
+      - name: A whole download with the finished program
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq xvfb mesa-vulkan-drivers libxkbcommon-x11-0
+          mkdir try && tar -xzf out/*.tar.gz -C try && chmod +x server/made-up-mixamo
+          xvfb-run -a -s "-screen 0 1400x1000x24" bash .github/try-program.sh server/made-up-mixamo "try/Mixamo Downloader Sorter/MixamoDownloaderSorter" "$PWD/seen"
