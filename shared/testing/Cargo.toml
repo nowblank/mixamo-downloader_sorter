@@ -1,0 +1,10 @@
+[package]
+name = "mds-testing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A made-up Mixamo on this computer, for the tests. The real site is never used."
+
+[dependencies]
+serde_json.workspace = true
