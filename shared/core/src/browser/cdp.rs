@@ -54,8 +54,10 @@ impl Cdp {
         text.push(0);
         self.out.write_all(&text).and_then(|()| self.out.flush()).map_err(|_| Trouble::Gone)?;
         let end = Instant::now() + wait;
+        eprintln!("    > {method}");
         loop {
-            let mut v = self.receive(end)?;
+            let mut v = self.receive(end).inspect_err(|e| eprintln!("    {method}: {e:?}"))?;
+            if v["params"]["targetInfo"]["type"] == "page" || v["id"].as_u64() == Some(id) { eprintln!("    < {v}"); }
             if v["id"].as_u64() == Some(id) {
                 if let Some(e) = v.get("error") {
                     return Err(Trouble::Refused(e["message"].as_str().unwrap_or("unknown reason").into()));

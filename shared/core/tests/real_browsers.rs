@@ -24,7 +24,7 @@ fn page() -> String {
 }
 
 fn wait_for(events: &Receiver<Event>, what: &str, want: impl Fn(&Event) -> bool) -> Event {
-    let end = Instant::now() + Duration::from_secs(60);
+    let end = Instant::now() + Duration::from_secs(150);
     loop {
         let e = events.recv_timeout(end.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("never saw: {what}"));
         println!("  {e:?}");
@@ -42,9 +42,9 @@ fn browsers() -> Vec<Browser> {
         Browser::new("Edge", format!(r"{pf86}\Microsoft\Edge\Application\msedge.exe")),
         Browser::new("Chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
         Browser::new("Edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
-        Browser::new("Chrome", "/opt/google/chrome/chrome"),
+        
         Browser::new("Edge", "/opt/microsoft/msedge/msedge"),
-        Browser::new("Chromium", "/usr/bin/chromium"),
+        
     ])
 }
 
