@@ -19,7 +19,7 @@ env:
 
 jobs:
   tests:
-    name: Tests on ${{ matrix.system }}
+    name: Tests on ${{ matrix.system }}${{ matrix.kind }}
     strategy:
       fail-fast: false
       matrix:
@@ -27,6 +27,7 @@ jobs:
           - { system: Windows, machine: windows-latest }
           - { system: Linux, machine: ubuntu-latest }
           - { system: Mac, machine: macos-latest }
+          - { system: Mac, kind: " (Intel)", machine: macos-15-intel }
     runs-on: ${{ matrix.machine }}
     timeout-minutes: 60
     steps:
@@ -67,25 +68,37 @@ jobs:
           bash .github/try-program.sh target/debug/made-up-mixamo "try/Mixamo Downloader Sorter.app/Contents/MacOS/MixamoDownloaderSorter" "$PWD/seen"
       - uses: actions/upload-artifact@v4
         if: matrix.system == 'Mac'
-        with: { name: mac, path: out, retention-days: 14 }
+        with: { name: "mac${{ matrix.kind }}", path: out, retention-days: 14 }
 
-  windows:
-    name: The finished Windows program
-    runs-on: windows-latest
+  windows-build:
+    name: Build the Windows program
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Get Rust
-        run: rustup toolchain install
+        run: rustup toolchain install && rustup target add x86_64-pc-windows-gnu
       - name: Build and pack
-        run: .\windows\package.ps1
+        run: sudo apt-get update -q && sudo apt-get install -yq gcc-mingw-w64-x86-64 && bash windows/package.sh
       - uses: actions/upload-artifact@v4
-        with: { name: windows, path: 'out/*.zip', retention-days: 14 }
+        with: { name: windows, path: out, retention-days: 14 }
+
+  windows:
+    name: The finished Windows program
+    needs: windows-build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get Rust
+        run: rustup toolchain install
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: out }
       - name: A whole download with the finished program
         shell: bash
         run: |
           cargo build --locked -p mds-testing --bins
-          mkdir try && 7z x out/*.zip -otry > /dev/null
+          mkdir try && 7z x out/*.zip -otry > /dev/null && sha256sum try/*/*.exe
           bash .github/try-program.sh target/debug/made-up-mixamo.exe "try/Mixamo Downloader Sorter/Mixamo Downloader Sorter.exe" "$PWD/seen"
 
   linux-build:

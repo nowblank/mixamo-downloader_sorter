@@ -13,6 +13,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const ANSWER: Duration = Duration::from_secs(10);
+/// A browser that starts for the first time can be busy for a while before it answers.
+const FIRST_ANSWER: Duration = Duration::from_secs(45);
 const LOOK_EVERY: Duration = Duration::from_millis(1500);
 /// A quiet look gives up after this, or sooner when Mixamo's page is there but nobody is logged in.
 const QUIET_LIMIT: Duration = Duration::from_secs(30);
@@ -93,6 +95,15 @@ impl Login {
     }
 }
 
+/// An open tab of the browser.
+struct Page {
+    id: String,
+    /// It shows Mixamo, not another site.
+    ours: bool,
+    /// The app's connection to it. Only pages of Mixamo get one.
+    line: Option<String>,
+}
+
 struct Session {
     browser: Browser,
     profile: PathBuf,
@@ -140,7 +151,7 @@ impl Session {
         let mut running = piped.running;
         let mut cdp = Cdp::new(piped.commands, piped.answers);
         let name = &self.browser.name;
-        let hello = cdp.call(None, "Browser.getVersion", json!({}), Duration::from_secs(45)).and_then(|_| cdp.call(None, "Target.setDiscoverTargets", json!({ "discover": true }), ANSWER));
+        let hello = cdp.call(None, "Browser.getVersion", json!({}), FIRST_ANSWER).and_then(|_| cdp.call(None, "Target.setDiscoverTargets", json!({ "discover": true }), FIRST_ANSWER));
         if let Err(t) = hello {
             close_kindly(running.as_mut());
             return Err(match t {
@@ -159,14 +170,13 @@ impl Session {
     /// Follows the browser until it closes, the app says to finish, or a quiet look has its answer.
     fn watch(&self, cdp: &mut Cdp, quiet: Option<Check>) {
         let (start, mut looked) = (Instant::now(), Instant::now());
-        // Every open page, and the connection to it when it's one of Mixamo's.
-        let mut pages: Vec<(String, Option<String>)> = vec![];
+        let mut pages: Vec<Page> = vec![];
         let (mut had_pages, mut token, mut nobody_since) = (false, None::<String>, None::<Instant>);
         let (mut told_nobody, mut character) = (false, None::<String>);
         loop {
             match self.orders.try_recv() {
                 Ok(Command::Reload) => {
-                    for page in pages.iter().filter_map(|(_, p)| p.as_deref()) {
+                    for page in pages.iter().filter_map(|p| p.line.as_deref()) {
                         let _ = cdp.call(Some(page), "Page.reload", json!({}), ANSWER);
                     }
                 }
@@ -179,45 +189,47 @@ impl Session {
                 Err(_) => Value::Null,
             };
             let about = &event["params"];
+            let mut found = None;
             match event["method"].as_str().unwrap_or("") {
                 "Target.targetCreated" | "Target.targetInfoChanged" if about["targetInfo"]["type"] == "page" => {
                     let info = &about["targetInfo"];
                     let (Some(id), url) = (info["targetId"].as_str(), info["url"].as_str().unwrap_or("")) else { continue };
                     had_pages = true;
-                    let at = pages.iter().position(|(i, _)| i == id).unwrap_or_else(|| {
-                        pages.push((id.to_owned(), None));
+                    let at = pages.iter().position(|p| p.id == id).unwrap_or_else(|| {
+                        pages.push(Page { id: id.to_owned(), ours: false, line: None });
                         pages.len() - 1
                     });
-                    let ours = url.strip_prefix(&self.site).is_some_and(|r| r.is_empty() || r.starts_with(['/', '?', '#']));
-                    if ours && pages[at].1.is_none() {
-                        let page = cdp.call(None, "Target.attachToTarget", json!({ "targetId": id, "flatten": true }), ANSWER);
-                        if let Some(p) = page.ok().and_then(|r| r["sessionId"].as_str().map(str::to_owned)) {
-                            let _ = cdp.call(Some(&p), "Network.enable", json!({}), ANSWER);
-                            pages[at].1 = Some(p);
-                        }
-                    } else if !ours && let Some(p) = pages[at].1.take() {
+                    pages[at].ours = url.strip_prefix(&self.site).is_some_and(|r| r.is_empty() || r.starts_with(['/', '?', '#']));
+                    if !pages[at].ours && let Some(p) = pages[at].line.take() {
                         // The page went on to another site, such as Adobe's login: let go of it.
                         let _ = cdp.call(None, "Target.detachFromTarget", json!({ "sessionId": p }), ANSWER);
                     }
                 }
-                "Target.targetDestroyed" | "Target.targetCrashed" => pages.retain(|(i, _)| about["targetId"] != i.as_str()),
+                "Target.targetDestroyed" | "Target.targetCrashed" => pages.retain(|p| about["targetId"] != p.id.as_str()),
                 "Target.detachedFromTarget" => {
-                    for (_, p) in &mut pages {
-                        if p.as_deref().is_some_and(|p| about["sessionId"] == p) {
-                            *p = None;
-                        }
+                    for p in pages.iter_mut().filter(|p| p.line.as_deref().is_some_and(|l| about["sessionId"] == l)) {
+                        p.line = None;
                     }
                 }
                 "Network.responseReceived" => {
                     let answer = &about["response"];
                     let good = answer["status"].as_i64().is_some_and(|s| (200..300).contains(&s));
-                    let found = answer["url"].as_str().filter(|u| good && u.starts_with(&self.site)).and_then(character_in);
-                    if found.is_some() && found != character {
-                        character = found;
-                        (self.tell)(Event::Character(character.clone().unwrap()));
-                    }
+                    found = answer["url"].as_str().filter(|u| good && u.starts_with(&self.site)).and_then(character_in);
                 }
                 _ => {}
+            }
+            // A page that couldn't be reached yet, because the browser was busy, is tried again every time.
+            for p in pages.iter_mut().filter(|p| p.ours && p.line.is_none()) {
+                let answer = cdp.call(None, "Target.attachToTarget", json!({ "targetId": p.id, "flatten": true }), Duration::from_secs(15));
+                if let Some(line) = answer.ok().and_then(|r| r["sessionId"].as_str().map(str::to_owned)) {
+                    let _ = cdp.call(Some(&line), "Network.enable", json!({}), ANSWER);
+                    found = self.asked_before(cdp, &line).or(found);
+                    p.line = Some(line);
+                }
+            }
+            if found.is_some() && found != character {
+                character = found;
+                (self.tell)(Event::Character(character.clone().unwrap()));
             }
             // On a Mac the browser stays open after its last window is closed.
             if had_pages && pages.is_empty() {
@@ -259,11 +271,21 @@ impl Session {
         }
     }
 
+    /// The character in what the page asked for before the app was connected to it.
+    fn asked_before(&self, cdp: &mut Cdp, page: &str) -> Option<String> {
+        let ask = format!(
+            "location.origin === {} ? performance.getEntriesByType('resource').filter(e => e.responseStatus >= 200 && e.responseStatus < 300 && /character/.test(e.name)).map(e => e.name) : []",
+            json!(self.site)
+        );
+        let answer = cdp.call(Some(page), "Runtime.evaluate", json!({ "expression": ask, "returnByValue": true }), ANSWER).ok()?;
+        answer["result"]["value"].as_array()?.iter().rev().filter_map(Value::as_str).filter(|u| u.starts_with(&self.site)).find_map(character_in)
+    }
+
     /// The login token in the page's storage. Empty when nobody is logged in, `None` when no page could be asked.
-    fn read_token(&self, cdp: &mut Cdp, pages: &[(String, Option<String>)]) -> Option<String> {
+    fn read_token(&self, cdp: &mut Cdp, pages: &[Page]) -> Option<String> {
         let ask = format!("location.origin === {} ? (localStorage.getItem('access_token') || '') : null", json!(self.site));
         let mut best = None;
-        for page in pages.iter().filter_map(|(_, p)| p.as_deref()) {
+        for page in pages.iter().filter_map(|p| p.line.as_deref()) {
             let answer = cdp.call(Some(page), "Runtime.evaluate", json!({ "expression": ask, "returnByValue": true }), Duration::from_secs(3));
             if let Some(t) = answer.ok().and_then(|r| r["result"]["value"].as_str().map(str::to_owned)) {
                 // Shorter than this isn't a login.
